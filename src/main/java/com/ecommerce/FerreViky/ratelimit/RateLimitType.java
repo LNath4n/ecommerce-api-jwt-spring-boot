@@ -11,9 +11,10 @@ public enum RateLimitType {
 
     AUTH(10, Duration.ofMinutes(1)),
     UPLOAD(10, Duration.ofMinutes(1)),
-    PUBLIC(25, Duration.ofMinutes(1)),
-    USER(20, Duration.ofMinutes(1)),
-    ADMIN(40, Duration.ofMinutes(1)),
+    PUBLIC(60, Duration.ofMinutes(1)),
+    USER(50, Duration.ofMinutes(1)),
+    CART(60, Duration.ofMinutes(1)),
+    ADMIN(50, Duration.ofMinutes(1)),
 
     /** /auth/resend-verification, limited per client IP. */
     RESEND_IP(3, Duration.ofMinutes(1)),

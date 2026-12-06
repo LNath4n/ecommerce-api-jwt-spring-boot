@@ -47,7 +47,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter { //Se ejecuta
     private final JwtService jwtService;
     private final PublicPathsProperties publicPaths;
     private final UserDetailsService userDetailsService;
-
+    private static final String[] SKIP_RATE_LIMIT = {"/health/live", "/health/ready"};
     /**
      * Determines whether the filter should be skipped for the current request.
      *
@@ -63,7 +63,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter { //Se ejecuta
     protected boolean shouldNotFilter(HttpServletRequest request) {
         if ("OPTIONS".equalsIgnoreCase(request.getMethod())) return true;
         String path = request.getServletPath();
-        return Arrays.stream(publicPaths.all()).anyMatch(p -> matcher.match(p, path));
+        return Arrays.stream(SKIP_RATE_LIMIT).anyMatch(p -> matcher.match(p, path));
     }
 
     /**

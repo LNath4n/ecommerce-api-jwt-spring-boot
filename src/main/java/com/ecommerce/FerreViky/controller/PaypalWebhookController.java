@@ -28,7 +28,7 @@ public class PaypalWebhookController {
 
     @Operation(
             summary = "Receive a PayPal webhook event",
-            description = "Verifies the PayPal signature and processes the event. Any non-2xx response makes PayPal retry."
+            description = "Verifies the PayPal signature and queues the event in SQS. Any non-2xx response makes PayPal retry."
     )
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Event received (processed or intentionally ignored)"),
@@ -51,7 +51,7 @@ public class PaypalWebhookController {
                 log.warn("PayPal webhook rejected: invalid signature (transmission {})", transmissionId);
                 return ResponseEntity.status(401).build();
             }
-            webhookService.handle(rawBody);
+            webhookService.enqueue(rawBody);   // queued in SQS; processed by OrderQueueWorker
             return ResponseEntity.ok().build();
         } catch (Exception e) {
             log.error("PayPal webhook {} failed, PayPal will retry", transmissionId, e);

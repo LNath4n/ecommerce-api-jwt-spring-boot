@@ -14,7 +14,11 @@ import org.springframework.stereotype.Component;
 import java.time.LocalDateTime;
 
 /**
- * Periodically reconciles expired pending orders and refunds failed orders.
+ * Safety-net sweeper. The normal path is SQS (see {@code OrderQueueWorker}): each order gets a
+ * delayed message at checkout. This job only catches what the queue missed (the app died
+ * between the DB commit and {@code sendMessage}, SQS was down, a refund kept failing).
+ * It runs on every instance, which is harmless because every handler is idempotent.
+ * Keep its interval long in prod.
  */
 @Component
 @RequiredArgsConstructor
