@@ -52,7 +52,7 @@ jobs:
       JWT_SECRET_KEY: Y2ktdGVzdC1zZWNyZXQtY2ktdGVzdC1zZWNyZXQtY2ktdGVzdC1zZWNyZXQtMTIzNDU2Nzg5MA==
       CODES_KEY: Y2ktdGVzdC1jb2Rlcy1rZXktMDEyMzQ1Njc4OWFiY2Q=
       CODES_HMAC_KEY: Y2ktdGVzdC1obWFjLWtleS0wMTIzNDU2Nzg5YWJjZGU=
-      HEALTH_URL: http://localhost:8080/health
+      HEALTH_URL: http://localhost:8080/health/ready
 
     steps:
       - uses: actions/checkout@v4
