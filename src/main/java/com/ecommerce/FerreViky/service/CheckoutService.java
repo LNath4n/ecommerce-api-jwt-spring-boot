@@ -43,7 +43,7 @@ import java.util.Optional;
  *
  * <p>Two public steps: {@link #checkout(Customer)} reserves the codes and creates the
  * PayPal order; {@link #confirmPayment(String, Customer)} captures the payment.
- * {@link #expireOrReconcile(Long)} is called by a background job to resolve stale or
+ * {@link #expireOrReconcile(Long)} is called by the SQS worker to resolve stale or
  * ambiguous orders.
  *
  * <p>Inline tags such as {@code // E10} identify the concurrency and failure scenarios
@@ -70,10 +70,15 @@ public class CheckoutService {
     private final OrdersRepository ordersRepository;
     private final VirtualCodeRepository virtualCodeRepository;
     private final PaypalService paypalService;
+    private final OrderQueueService orderQueue;
     private final TransactionTemplate tx;
 
     @Value("${orders.expiration.minutes}")
     private int reservationMinutes;
+
+    /** Delay of the SQS message that expires the order (900 in prod, a few seconds in dev). */
+    @Value("${app.sqs.expiration-delay-seconds}")
+    private int expirationDelaySeconds;
 
     /**
      * Creates a pending order from the cart, reserves its codes and creates the PayPal order.
@@ -118,6 +123,9 @@ public class CheckoutService {
             }
             o.setPaypalOrderId(paypalOrderId);
         });
+
+        // E7: schedule the expiration/reconciliation through SQS
+        orderQueue.enqueueExpiration(order.getId(), expirationDelaySeconds);
 
         log.info("Checkout completed for order {} (paypal {})", order.getId(), paypalOrderId);
         return paypalOrderId;   // Returned to Angular
@@ -417,6 +425,9 @@ public class CheckoutService {
             log.warn("Order {} is FAILED after capture, starting immediate refund", orderId);
             refundOrder(orderId);
             result = getOrderOrThrow(orderId);
+            if (result.getStatus() == OrderStatus.FAILED) {   // E15: refund failed, retry via queue
+                orderQueue.enqueueRefund(orderId, 60);
+            }
         }
         log.info("Order {} settled with final status {}", orderId, result.getStatus());
         return result;

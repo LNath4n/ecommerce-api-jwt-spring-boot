@@ -32,6 +32,7 @@ public class PaypalWebhookService {
 
     private final PaypalService paypalService;
     private final CheckoutService checkoutService;
+    private final OrderQueueService orderQueue;
     private final JsonMapper jsonMapper;
 
     /**
@@ -45,12 +46,14 @@ public class PaypalWebhookService {
     }
 
     /**
-     * Processes an already verified event.
+     * Receives an already verified event and queues it in SQS; the real work is done by
+     * {@code OrderQueueWorker} through {@link #processApproved(String)} and
+     * {@link #processCapture(String)}, so the HTTP answer to PayPal is fast and a slow
+     * PayPal/DB call never makes the webhook time out.
      *
-     * @throws RuntimeException when PayPal should retry (order not saved yet, capture result
-     *                          unknown, database error, ...)
+     * @throws RuntimeException when the event could not be queued; PayPal then retries
      */
-    public void handle(String rawBody) {
+    public void enqueue(String rawBody) {
         JsonNode event = jsonMapper.readTree(rawBody);
         String eventId = event.path("id").asText();
         String type = event.path("event_type").asText();
@@ -59,13 +62,15 @@ public class PaypalWebhookService {
 
         switch (type) {
             // The buyer approved but may never have come back: capture it here
-            case "CHECKOUT.ORDER.APPROVED" -> onApproved(resource.path("id").asText(null), eventId);
+            case "CHECKOUT.ORDER.APPROVED" ->
+                    queue(OrderQueueService.WEBHOOK_APPROVED, resource.path("id").asText(null), eventId);
 
             // Capture finished or failed: resolve from the real PayPal state
             case "PAYMENT.CAPTURE.COMPLETED",
                  "PAYMENT.CAPTURE.DENIED",
                  "PAYMENT.CAPTURE.DECLINED" ->
-                    onCapture(resource.at("/supplementary_data/related_ids/order_id").asText(null), eventId);
+                    queue(OrderQueueService.WEBHOOK_CAPTURE,
+                            resource.at("/supplementary_data/related_ids/order_id").asText(null), eventId);
 
             // Money went back (our own refund, PayPal dashboard or a dispute): no automatic action
             case "PAYMENT.CAPTURE.REFUNDED",
@@ -77,28 +82,36 @@ public class PaypalWebhookService {
         }
     }
 
-    private void onApproved(String paypalOrderId, String eventId) {
+    private void queue(String type, String paypalOrderId, String eventId) {
         if (paypalOrderId == null) {
-            log.warn("Webhook {}: approved event without order id, ignored", eventId);
+            log.warn("Webhook {}: {} event without order id, ignored", eventId, type);
             return;
         }
+        orderQueue.enqueueWebhook(type, paypalOrderId);   // throws if SQS fails => 500 => PayPal retries
+        log.info("Webhook {} queued as {} for PayPal order {}", eventId, type, paypalOrderId);
+    }
+
+    /**
+     * Worker entry point for {@code CHECKOUT.ORDER.APPROVED}: captures the payment.
+     *
+     * @throws RuntimeException when the message must be retried (order not saved yet,
+     *                          capture result unknown, database error, ...)
+     */
+    public void processApproved(String paypalOrderId) {
         try {
             checkoutService.confirmFromWebhook(paypalOrderId);
         } catch (OrderNotPayableException | ReservationExpiredException | PaymentNotCompletedException e) {
-            // Business outcomes: retrying would give the same answer, so PayPal is told "received"
-            log.info("Webhook {}: order {} not confirmed ({})", eventId, paypalOrderId, e.getMessage());
+            // Business outcomes: retrying would give the same answer, so the message is consumed
+            log.info("Webhook: order {} not confirmed ({})", paypalOrderId, e.getMessage());
         } catch (HttpClientErrorException e) {
             // PayPal definitively rejected the capture, nothing was charged
-            log.warn("Webhook {}: PayPal rejected capture of {} ({})", eventId, paypalOrderId, e.getStatusCode());
+            log.warn("Webhook: PayPal rejected capture of {} ({})", paypalOrderId, e.getStatusCode());
         }
-        // Anything else (OrderNotFound, PaymentProcessing, DB) propagates so PayPal retries
+        // Anything else (OrderNotFound, PaymentProcessing, DB) propagates so SQS retries
     }
 
-    private void onCapture(String paypalOrderId, String eventId) {
-        if (paypalOrderId == null) {
-            log.warn("Webhook {}: capture event without order id, ignored", eventId);
-            return;
-        }
+    /** Worker entry point for capture completed/denied/declined: reconciles with the real PayPal state. */
+    public void processCapture(String paypalOrderId) {
         checkoutService.reconcileFromWebhook(paypalOrderId);
     }
 }

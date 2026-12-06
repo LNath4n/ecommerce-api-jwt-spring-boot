@@ -8,12 +8,27 @@ services:
     image: floci/floci:latest
     ports:
       - "4566:4566"
+      - "4500:4500"
+    environment:
+      FLOCI_SERVICES_UI_ENABLED: "false"
     volumes:
       - ./floci-data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock
 
+  floci-ui:
+    image: floci/floci-ui:0.7.0
+    network_mode: "service:floci"
+    environment:
+      PORT: "4500"
+      AWS_ENDPOINT_URL: http://localhost:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: us-east-1
+    depends_on:
+      - floci
+
   mailpit:
     image: axllent/mailpit
     ports:
-      - "1025:1025"   # SMTP
-      - "8025:8025"   # interfaz web
+      - "1025:1025"
+      - "8025:8025"

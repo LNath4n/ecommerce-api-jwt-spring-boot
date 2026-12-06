@@ -63,6 +63,8 @@ class CheckoutServiceTest {
     @Mock
     private PaypalService paypalService;
     @Mock
+    private OrderQueueService orderQueue;
+    @Mock
     private PlatformTransactionManager transactionManager;
 
     // Se construye a mano en setUp (necesita un TransactionTemplate real), por eso no lleva @InjectMocks
@@ -74,13 +76,15 @@ class CheckoutServiceTest {
     /** requestId que el service manda a PayPal al capturar la orden 10 (para idempotencia). */
     private static final String CAPTURE_REQUEST_ID = "capture-order-10";
 
+
     @BeforeEach
     void setUp() {
-        //No puedo mockear el Template pero si PlatformTransactionManager
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         checkoutService = new CheckoutService(
-                cartRepository, ordersRepository, virtualCodeRepository, paypalService, tx);
+                cartRepository, ordersRepository, virtualCodeRepository,
+                paypalService, orderQueue, tx);
         ReflectionTestUtils.setField(checkoutService, "reservationMinutes", 15);
+        ReflectionTestUtils.setField(checkoutService, "expirationDelaySeconds", 900);
     }
 
     private JsonNode json(String raw) {

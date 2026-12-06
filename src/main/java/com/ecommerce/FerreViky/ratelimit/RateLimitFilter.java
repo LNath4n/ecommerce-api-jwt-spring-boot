@@ -119,6 +119,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (path.equals("/customer/photo") || path.equals("/admin/products/image")) return RateLimitType.UPLOAD;
         if (path.startsWith("/admin")) return RateLimitType.ADMIN;
         if (path.startsWith("/products")) return RateLimitType.PUBLIC;
+        if (path.startsWith("/cart")) return RateLimitType.CART;
         return RateLimitType.USER; // /cart, /customer/**, etc.
     }
 

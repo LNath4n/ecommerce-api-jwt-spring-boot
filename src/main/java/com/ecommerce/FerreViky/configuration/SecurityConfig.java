@@ -70,7 +70,7 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource) throws Exception {
         return http.csrf(csrf -> csrf.disable()).cors(cors -> cors.configurationSource(corsConfigurationSource)).exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))//Da 401 si no me dan el Token
                 .authorizeHttpRequests(authRequest -> authRequest.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll().requestMatchers(publicPaths.all()).permitAll() //Comunes + extras del perfil
-                        .requestMatchers("/admin/**").hasAuthority("ADMIN").anyRequest().authenticated()).sessionManagement(sessionManager -> sessionManager.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authenticationProvider(authenticationProvider).addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+                        .requestMatchers("/admin/**", "/health", "/info").hasAuthority("ADMIN").anyRequest().authenticated()).sessionManagement(sessionManager -> sessionManager.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authenticationProvider(authenticationProvider).addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 // Antes del JWT: corta el abuso antes de consultar la BD (loadUserByUsername)
                 .addFilterBefore(rateLimitFilter, JwtAuthenticationFilter.class).build();
     } // Petición → RateLimitFilter → JwtAuthenticationFilter → ... → Controlador
