@@ -78,7 +78,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
     protected boolean shouldNotFilter(HttpServletRequest request) {
         return !enabled
                 || "OPTIONS".equalsIgnoreCase(request.getMethod())
-                || "/health".equals(request.getServletPath());
+                || "/health".equals(request.getServletPath())
+                || ("/cart".equals(request.getServletPath())
+                && "GET".equalsIgnoreCase(request.getMethod()));
     }
 
     @Override
@@ -119,7 +121,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if (path.equals("/customer/photo") || path.equals("/admin/products/image")) return RateLimitType.UPLOAD;
         if (path.startsWith("/admin")) return RateLimitType.ADMIN;
         if (path.startsWith("/products")) return RateLimitType.PUBLIC;
-        if (path.startsWith("/cart")) return RateLimitType.CART;
+        if (path.equals("/cart") && "PUT".equalsIgnoreCase(request.getMethod()))
+            return RateLimitType.CART_UPDATE;
+        if (path.startsWith("/cart")) return RateLimitType.CART_MUTATION;
         return RateLimitType.USER; // /cart, /customer/**, etc.
     }
 
