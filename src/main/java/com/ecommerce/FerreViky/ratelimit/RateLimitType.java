@@ -9,17 +9,18 @@ import java.time.Duration;
  */
 public enum RateLimitType {
 
-    AUTH(10, Duration.ofMinutes(1)),
-    UPLOAD(10, Duration.ofMinutes(1)),
-    PUBLIC(60, Duration.ofMinutes(1)),
-    USER(50, Duration.ofMinutes(1)),
-    CART(60, Duration.ofMinutes(1)),
-    ADMIN(50, Duration.ofMinutes(1)),
+    AUTH(20, Duration.ofMinutes(1)),
+    UPLOAD(20, Duration.ofMinutes(1)),
+    PUBLIC(120, Duration.ofMinutes(1)),
+    USER(100, Duration.ofMinutes(1)),
+    CART_UPDATE(30, Duration.ofMinutes(1)),
+    CART_MUTATION(100, Duration.ofMinutes(1)),
+    ADMIN(100, Duration.ofMinutes(1)),
 
     /** /auth/resend-verification, limited per client IP. */
-    RESEND_IP(3, Duration.ofMinutes(1)),
+    RESEND_IP(5, Duration.ofMinutes(1)),
     /** /auth/resend-verification, limited per (hashed) email, applied in the controller. */
-    RESEND_EMAIL(3, Duration.ofHours(1));
+    RESEND_EMAIL(5, Duration.ofHours(1));
 
     private final int capacity;
     private final Duration period;
