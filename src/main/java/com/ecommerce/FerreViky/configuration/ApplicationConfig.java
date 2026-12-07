@@ -58,9 +58,12 @@ public class ApplicationConfig {
      *         {@link UserDetailsService} and {@link PasswordEncoder}
      */
     @Bean
-    public AuthenticationProvider authenticationProvider(){
+    public AuthenticationProvider authenticationProvider() {
         DaoAuthenticationProvider authProvider = new DaoAuthenticationProvider(userDetailsService());
         authProvider.setPasswordEncoder(passwordEncoder());
+        // Sin chequeos previos: el estado de la cuenta (active) se revisa a mano en
+        // AuthService.login(), después de validar la contraseña, para no revelarlo antes.
+        authProvider.setPreAuthenticationChecks(user -> {});
         return authProvider;
     }
 

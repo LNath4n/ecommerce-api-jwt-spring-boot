@@ -155,7 +155,7 @@ public class ProductDTO {
             @Schema(description = "Product description (optional)", example = "Digital gift card for the Steam store")
             @SinHtml
             @NoNullChars
-            @Size(max = 2000, message = "Description cannot exceed 2000 characters")
+            @Size(max = 200, message = "Description cannot exceed 200 characters")
             String description,
 
             @Schema(description = "Platform the product belongs to (optional)", example = "Steam")

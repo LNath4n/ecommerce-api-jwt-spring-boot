@@ -61,4 +61,10 @@ public class CustomerExceptionHandler {
         return ResponseEntity.badRequest()
                 .body(Map.of("error", "INVALID_VERIFICATION_TOKEN"));
     }
+
+    @ExceptionHandler(CustomerExceptions.AccountDisabledException.class)
+    public ResponseEntity<Map<String, String>> handleAccountDisabled(CustomerExceptions.AccountDisabledException ex) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(Map.of("error", "ACCOUNT_DISABLED"));
+    }
 }

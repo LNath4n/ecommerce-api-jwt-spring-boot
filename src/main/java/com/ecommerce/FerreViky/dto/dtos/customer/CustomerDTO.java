@@ -110,7 +110,7 @@ public class CustomerDTO {
             @NoNullChars
             @Pattern(regexp = "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*$",
                     message = "Name cannot contain control or invisible characters")
-            @Size(max = 100, message = "Name cannot exceed 100 characters")
+            @Size(max = 50, message = "Name cannot exceed 50 characters")
             String name,
 
             @Schema(description = "New contact phone number (optional)", example = "2461234567")
@@ -203,6 +203,56 @@ public class CustomerDTO {
     ) {
         public ResendVerificationRequest {
             email = email == null ? null : email.trim().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    @Schema(description = "Email address that should receive a password reset link")
+    public record ForgotPasswordRequest(
+            @Schema(description = "Customer email", example = "juan@gmail.com")
+            @NotBlank(message = "Email is required")
+            @Email(message = "Email format is invalid")
+            @NoNullChars
+            @Size(max = 254, message = "Email cannot exceed 254 characters")
+            String email
+    ) {
+        public ForgotPasswordRequest {
+            email = email == null ? null : email.trim().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    @Schema(description = "Token received by email and the new password to set")
+    public record ResetPasswordRequest(
+            @Schema(description = "Reset token from the email link", example = "q3Zk1x...")
+            @NotBlank(message = "Token is required")
+            @Size(max = 64, message = "Token is invalid")
+            @Pattern(regexp = "^[A-Za-z0-9_-]+$", message = "Token is invalid")
+            String token,
+
+            @Schema(description = "New plain-text password", example = "NuevaClave123", minLength = 8, maxLength = 72)
+            @NotBlank(message = "Password is required")
+            @Size(min = 8, max = 72, message = "Password must be between 8 and 72 characters")
+            @NoNullChars
+            String newPassword,
+
+            @Schema(description = "If true, all existing sessions (tokens) are invalidated (optional, default false)",
+                    example = "true")
+            Boolean closeSessions
+    ) {
+        @AssertTrue(message = "Password cannot contain only whitespace")
+        @Schema(hidden = true)
+        @JsonIgnore
+        public boolean isPasswordNotOnlyWhitespace() {
+            return newPassword == null || newPassword.codePoints().anyMatch(
+                    cp -> !Character.isWhitespace(cp) && !Character.isSpaceChar(cp)
+            );
+        }
+
+        @AssertTrue(message = "Password is too long (max 72 bytes)")
+        @Schema(hidden = true)
+        @JsonIgnore
+        public boolean isPasswordBytesValid() {
+            return newPassword == null
+                    || newPassword.getBytes(StandardCharsets.UTF_8).length <= 72;
         }
     }
 }

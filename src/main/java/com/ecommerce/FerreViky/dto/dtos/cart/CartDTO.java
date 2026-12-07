@@ -32,7 +32,6 @@ public class CartDTO {
             @Schema(description = "New quantity (0 removes the product from the cart)", example = "3")
             @NotNull(message = "Quantity is required")
             @Min(value = 0, message = "Quantity cannot be negative")
-            @Max(100)
             Integer quantity
     ) {}
 

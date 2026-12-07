@@ -5,6 +5,8 @@ import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.CustomerCreatedResp
 import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.ResendVerificationRequest;
 import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.VerifyEmailRequest;
 import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.CustomerLoginRequest;
+import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.ForgotPasswordRequest;
+import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.ResetPasswordRequest;
 import com.ecommerce.FerreViky.ratelimit.RateLimitType;
 import com.ecommerce.FerreViky.ratelimit.provider.BucketProvider;
 import com.ecommerce.FerreViky.service.AuthService;
@@ -168,6 +170,57 @@ public class AuthController {
 
         return ResponseEntity.accepted().build();
     }
+
+    @Operation(
+            summary = "Request password reset",
+            description = "Sends a password reset link if the account exists and is active. "
+                    + "Always responds the same way so it cannot be used to find out which emails are registered. "
+                    + "Limited per email (answers 202 without sending)."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "202", description = "Request accepted", content = @Content),
+            @ApiResponse(responseCode = "400", description = "Invalid email format", content = @Content),
+            @ApiResponse(responseCode = "429", description = "Too many requests from this IP", content = @Content)
+    })
+    @PostMapping("/forgot-password")
+    public ResponseEntity<Void> forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest dto,
+            @RequestHeader(value = "Accept-Language", required = false) String acceptLanguage) {
+
+        String email = dto.email().trim().toLowerCase(Locale.ROOT);
+
+        // Límite por email: evita bombardear el correo de una víctima desde muchas IPs.
+        // Se hashea para no guardar correos en claro en Redis/memoria.
+        Bucket bucket = bucketProvider.bucketFor(sha256(email), RateLimitType.RESET_PASSWORD);
+
+        if (bucket.tryConsume(1)) {
+            authService.requestPasswordReset(email, EmailLanguage.from(acceptLanguage));
+        } else {
+            // Se responde igual (202) para no revelar nada; simplemente no se hace nada
+            log.warn("Password reset skipped: per-email rate limit reached");
+        }
+
+        return ResponseEntity.accepted().build();
+    }
+
+    @Operation(
+            summary = "Reset password",
+            description = "Sets a new password using the single-use token received by mail."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Password updated", content = @Content),
+            @ApiResponse(
+                    responseCode = "400",
+                    description = "Invalid input data, or the token is invalid, expired or already used",
+                    content = @Content
+            )
+    })
+    @PostMapping("/reset-password")
+    public ResponseEntity<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest dto) {
+        authService.resetPassword(dto.token(), dto.newPassword(), Boolean.TRUE.equals(dto.closeSessions()));
+        return ResponseEntity.noContent().build();
+    }
+
 
     private static String sha256(String value) {
         try {

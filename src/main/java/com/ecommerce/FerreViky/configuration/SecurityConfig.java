@@ -1,5 +1,6 @@
 package com.ecommerce.FerreViky.configuration;
 
+import com.ecommerce.FerreViky.jwt.JwtAuthenticationEntryPoint;
 import com.ecommerce.FerreViky.jwt.JwtAuthenticationFilter;
 import com.ecommerce.FerreViky.ratelimit.RateLimitFilter;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,7 @@ public class SecurityConfig {
     private final RateLimitFilter rateLimitFilter;
     private final AuthenticationProvider authenticationProvider;
     private final PublicPathsProperties publicPaths;
+    private final JwtAuthenticationEntryPoint entryPoint;
 
     /**
      * Central Spring Security configuration for the application.
@@ -68,7 +70,7 @@ public class SecurityConfig {
      */
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsConfigurationSource) throws Exception {
-        return http.csrf(csrf -> csrf.disable()).cors(cors -> cors.configurationSource(corsConfigurationSource)).exceptionHandling(ex -> ex.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))//Da 401 si no me dan el Token
+        return http.csrf(csrf -> csrf.disable()).cors(cors -> cors.configurationSource(corsConfigurationSource)).exceptionHandling(ex -> ex.authenticationEntryPoint(entryPoint))//Da 401 si no me dan el Token
                 .authorizeHttpRequests(authRequest -> authRequest.requestMatchers(HttpMethod.OPTIONS, "/**").permitAll().requestMatchers(publicPaths.all()).permitAll() //Comunes + extras del perfil
                         .requestMatchers("/admin/**", "/health", "/info").hasAuthority("ADMIN").anyRequest().authenticated()).sessionManagement(sessionManager -> sessionManager.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).authenticationProvider(authenticationProvider).addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 // Antes del JWT: corta el abuso antes de consultar la BD (loadUserByUsername)

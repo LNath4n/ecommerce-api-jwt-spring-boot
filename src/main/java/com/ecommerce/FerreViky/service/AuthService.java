@@ -4,6 +4,7 @@ import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.AuthResponse;
 import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.CustomerCreatedResponse;
 import com.ecommerce.FerreViky.dto.dtos.customer.CustomerDTO.CustomerLoginRequest;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.CartCreationException;
+import com.ecommerce.FerreViky.exceptions.customer.CustomerExceptions.AccountDisabledException;
 import com.ecommerce.FerreViky.exceptions.customer.CustomerExceptions.CustomerNotFoundException;
 import com.ecommerce.FerreViky.exceptions.customer.CustomerExceptions.EmailAlreadyExistsException;
 import com.ecommerce.FerreViky.exceptions.customer.CustomerExceptions.EmailNotVerifiedException;
@@ -19,6 +20,7 @@ import lombok.AllArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.AuthenticationException;
@@ -52,6 +54,7 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final VerificationTokenService verificationTokenService;
     private final EmailService emailService;
+    private final PasswordResetTokenService passwordResetTokenService;
 
     /**
      * Authenticates a customer with their credentials and generates a JWT.
@@ -66,6 +69,7 @@ public class AuthService {
      * @throws org.springframework.security.core.AuthenticationException if the credentials are invalid
      * @throws CustomerNotFoundException if the customer cannot be found after authentication
      * @throws EmailNotVerifiedException if the customer has not verified their email yet
+     * @throws AccountDisabledException if the customer's account is disabled
      */
     public AuthResponse login(CustomerLoginRequest dto) {
         String email = normalizeEmail(dto.email());
@@ -86,6 +90,11 @@ public class AuthService {
                     log.error("Credentials were valid but the customer was not found in the database");
                     return new CustomerNotFoundException(dto.email());
                 });
+
+        if (!customer.isActive()) {
+            log.warn("Login blocked: customer {} is disabled", customer.getId());
+            throw new AccountDisabledException();
+        }
 
         if (!customer.isEmailVerified()) {
             log.warn("Login blocked: customer {} has not verified their email", customer.getId());
@@ -223,6 +232,71 @@ public class AuthService {
             log.warn("Registration rejected: duplicate email detected by the database (concurrent registration)");
             throw new EmailAlreadyExistsException(email);
         }
+    }
+
+
+    /**
+     * Starts the password reset flow: creates a single-use token and emails the
+     * reset link if the account exists and is active.
+     * <p>
+     * Does nothing otherwise and never reveals whether the email is registered,
+     * so the caller always gets the same response. The email is sent without
+     * waiting for the SMTP server (see {@link EmailService#sendPasswordResetEmail}),
+     * so the response time does not depend on whether the account exists.
+     * <p>
+     * Unlike registration, there is no active transaction here, so the email is
+     * sent right away instead of after commit.
+     *
+     * @param rawEmail email address entered by the customer
+     * @param language language in which the email is written
+     */
+    @Async("emailExecutor")
+    public void requestPasswordReset(String rawEmail, EmailLanguage language) {
+        String email = normalizeEmail(rawEmail);
+
+        customerRepository.findByEmail(email)
+                .filter(Customer::isActive)
+                .ifPresentOrElse(
+                        c -> {
+                            String rawToken = passwordResetTokenService.create(c.getId());
+                            emailService.sendPasswordResetEmail(c.getEmail(), rawToken, language);
+                        },
+                        () -> log.debug("Password reset ignored: unknown or inactive account"));
+    }
+
+    /**
+     * Sets a new password using the token received by email.
+     * <p>
+     * The token is single-use: it is deleted when consumed. Optionally, all the
+     * customer's existing sessions can be invalidated by incrementing their token
+     * version, so JWTs issued before the reset stop working.
+     *
+     * @param rawToken      token from the reset link, in plain text
+     * @param newPassword   new plain-text password, which is encoded before saving
+     * @param closeSessions if {@code true}, invalidates all existing sessions (tokens)
+     *                      of the customer
+     * @throws InvalidVerificationTokenException if the token does not exist, has expired,
+     *                                           or its customer no longer exists or is inactive
+     */
+    @Transactional
+    public void resetPassword(String rawToken, String newPassword,boolean closeSessions) {
+        Long customerId = passwordResetTokenService.consume(rawToken);
+
+        Customer customer = customerRepository.findById(customerId)
+                .filter(Customer::isActive)
+                .orElseThrow(() -> {
+                    log.warn("Password reset failed: customer {} not found or inactive", customerId);
+                    return new InvalidVerificationTokenException();
+                });
+
+        if(closeSessions){
+            customer.setTokenVersion(customer.getTokenVersion() + 1);
+            log.info("Sessions closed for customer {} (tokenVersion={})",
+                    customer.getId(), customer.getTokenVersion());
+        }
+
+        customer.setPassword(passwordEncoder.encode(newPassword));
+        log.info("Password reset for customer {}", customer.getId());
     }
 
     /**
