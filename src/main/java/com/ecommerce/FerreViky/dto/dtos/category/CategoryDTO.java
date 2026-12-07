@@ -13,7 +13,7 @@ public class CategoryDTO {
             @Schema(description = "Category name", example = "Gift Cards")
             @SinHtml
             @NotBlank(message = "Name is required")
-            @Size(max = 100, message = "Name cannot exceed 100 characters")
+            @Size(max = 50, message = "Name cannot exceed 50 characters")
             @Pattern(
                     regexp = "^[^\\p{Cntrl}]*[\\p{L}\\p{N}][^\\p{Cntrl}]*$",
                     message = "Name must contain at least one letter or number and no control characters"

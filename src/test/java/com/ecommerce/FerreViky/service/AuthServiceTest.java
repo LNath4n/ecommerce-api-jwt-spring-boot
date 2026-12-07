@@ -44,6 +44,8 @@ class AuthServiceTest {
     @Mock private CartRepository cartRepository;
     @Mock private VerificationTokenService verificationTokenService;
     @Mock private EmailService emailService;
+    @Mock
+    private PasswordResetTokenService passwordResetTokenService;
 
     @InjectMocks
     private AuthService authService;

@@ -2884,14 +2884,14 @@
               "response": []
             },
             {
-              "name": "[0064] Name 100 × ñ (max length) → 200 OK.",
+              "name": "[0064] Name 100 × ñ → 400.",
               "event": [
                 {
                   "listen": "test",
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));\r\n"
+                      "pm.test(\"Status 400\", () => pm.response.to.have.status(400));\r\n"
                     ]
                   }
                 }
@@ -2931,14 +2931,14 @@
               "response": []
             },
             {
-              "name": "[0065] Name 50 emojis (= 100 UTF-16 units) → 200 OK.",
+              "name": "[0065] Name 50 emojis (= 100 UTF-16 units) → 400.",
               "event": [
                 {
                   "listen": "test",
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"Status 200\", () => pm.response.to.have.status(200));"
+                      "pm.test(\"Status 400\", () => pm.response.to.have.status(400));"
                     ]
                   }
                 }

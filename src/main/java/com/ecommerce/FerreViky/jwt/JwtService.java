@@ -90,25 +90,50 @@ public class JwtService {
     }
 
     /**
-     * Validates that the token is authentic and has not expired for the given user.
+     * Validates that the token can authenticate the given user.
+     * <p>
+     * The token must belong to the user (see {@link #belongsTo}) and, in addition,
+     * the customer's email must be verified and the account must be enabled.
      *
-     * @param token JWT to validate
+     * @param token       JWT to validate
      * @param userDetails user loaded from the database
-     * @return {@code true} if the token username matches the user and the token is not expired
+     * @return {@code true} if the token belongs to the user, the customer's email is
+     *         verified and the account is enabled
      */
     public boolean isTokenValid(String token, UserDetails userDetails) {
+        return belongsTo(token, userDetails)
+                && userDetails instanceof Customer customer
+                && customer.isEmailVerified()
+                && userDetails.isEnabled();
+    }
+
+    /**
+     * Checks that the token is authentic, not expired and was issued for this user,
+     * without looking at the account's state.
+     * <p>
+     * Verifies that the {@code sub} (email) and {@code uid} claims match the customer
+     * and that the {@code tv} claim equals the customer's current token version, so
+     * tokens issued before a session close or password reset are rejected.
+     * <p>
+     * It exists separately from {@link #isTokenValid} so the filter can tell a
+     * legitimate token of a disabled account apart from a forged or stale one.
+     *
+     * @param token       JWT to check
+     * @param userDetails user loaded from the database
+     * @return {@code true} if the username, user id and token version match and the
+     *         token has not expired
+     */
+    public boolean belongsTo(String token, UserDetails userDetails) {
+        if (!(userDetails instanceof Customer customer)) return false;
+
         final String username = getUsernameFromToken(token);
         Long uid = getClaim(token, c -> c.get("uid", Long.class));
         Integer tv = getClaim(token, c -> c.get("tv", Integer.class));
 
-        if (!(userDetails instanceof Customer customer)) return false;
-
         return username.equals(userDetails.getUsername())
                 && uid != null && uid.equals(customer.getId())
                 && tv != null && tv == customer.getTokenVersion()
-                && !isTokenExpired(token)
-                && customer.isEmailVerified()
-                && userDetails.isEnabled();
+                && !isTokenExpired(token);
     }
 
     /**

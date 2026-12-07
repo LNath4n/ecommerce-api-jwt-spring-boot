@@ -12,7 +12,6 @@ import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.ResourceInUseException;
 
-/** Crea la tabla y activa el TTL. Solo corre cuando app.dynamodb.create-table=true (dev). */
 @Component
 @ConditionalOnProperty(name = "app.dynamodb.create-table", havingValue = "true")
 @RequiredArgsConstructor
@@ -22,10 +21,18 @@ public class DynamoDbTableInitializer {
     private final DynamoDbClient client;
 
     @Value("${app.dynamodb.verification-table}")
-    private String tableName;
+    private String verificationTable;
+
+    @Value("${app.dynamodb.password-reset-table}")
+    private String passwordResetTable;
 
     @PostConstruct
     void init() {
+        createTableWithTtl(verificationTable);
+        createTableWithTtl(passwordResetTable);
+    }
+
+    private void createTableWithTtl(String tableName) {
         DynamoDbTable<VerificationToken> table =
                 enhancedClient.table(tableName, TableSchema.fromBean(VerificationToken.class));
         try {

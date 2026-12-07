@@ -47,6 +47,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter { //Se ejecuta
     private final JwtService jwtService;
     private final PublicPathsProperties publicPaths;
     private final UserDetailsService userDetailsService;
+    public static final String AUTH_ERROR_ATTR = "auth_error";
     private static final String[] SKIP_RATE_LIMIT = {"/health/live", "/health/ready"};
     /**
      * Determines whether the filter should be skipped for the current request.
@@ -111,6 +112,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter { //Se ejecuta
                         new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities()); //De aqui sacamos el Rol
                 authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                 SecurityContextHolder.getContext().setAuthentication(authToken);
+            }
+            else if (!userDetails.isEnabled() && jwtService.belongsTo(token, userDetails)) {
+                // Token legítimo de una cuenta deshabilitada: se avisa el motivo real :)
+                request.setAttribute(AUTH_ERROR_ATTR, "ACCOUNT_DISABLED");
             }
         }
 

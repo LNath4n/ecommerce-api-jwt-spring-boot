@@ -63,4 +63,8 @@ public class CustomerExceptions {
             super("Verification token is invalid, expired or already used");
         }
     }
+
+    public static class AccountDisabledException extends RuntimeException {
+        public AccountDisabledException() { super("Account is disabled"); }
+    }
 }

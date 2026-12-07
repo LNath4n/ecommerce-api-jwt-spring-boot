@@ -1,5 +1,6 @@
 package com.ecommerce.FerreViky.dto.dtos.review;
 
+import com.ecommerce.FerreViky.dto.validation.sinHtml.SinHtml;
 import com.ecommerce.FerreViky.models.Review;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -14,7 +15,8 @@ public final class ReviewDtos {
 
     public record ReviewRequest(
             @NotNull @Min(1) @Max(5) Integer rating,
-            @Size(max = 1000) String comment) {}
+            @SinHtml
+            @Size(max = 250) String comment) {}
 
     public record ReviewResponse(
             Long id,
