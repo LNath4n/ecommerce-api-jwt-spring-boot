@@ -9,6 +9,9 @@ import static com.ecommerce.FerreViky.utils.VirtualCodeFakes.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.*;
 import com.ecommerce.FerreViky.exceptions.order.OrderExceptions.*;
 import com.ecommerce.FerreViky.exceptions.product.ProductExceptions.ProductNotFoundException;
@@ -210,7 +213,7 @@ class CheckoutServiceTest {
         when(virtualCodeRepository.findByProductIdAndStatusForUpdate(
                 1L, CodeStatus.AVAILABLE, PageRequest.of(0, 2)))
                 .thenReturn(List.of(code1, code2));
-        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString()))
+        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString(),any()))
                 .thenReturn("PAYPAL-1");
         // guardar el paypalOrderId ahora usa findByIdForUpdate
         when(ordersRepository.findByIdForUpdate(10L))
@@ -251,7 +254,7 @@ class CheckoutServiceTest {
 
         // Assert
         ArgumentCaptor<BigDecimal> amount = ArgumentCaptor.forClass(BigDecimal.class);
-        verify(paypalService).createOrder(amount.capture(), eq("MXN"), anyString());
+        verify(paypalService).createOrder(amount.capture(), eq("MXN"), anyString(),any());
         BigDecimal esperado = new BigDecimal("351.50");   // 100*2 + 50.50*3
         assertEquals(0, esperado.compareTo(amount.getValue()));
         assertEquals(0, esperado.compareTo(saved.get().getTotalAmount()));
@@ -413,7 +416,7 @@ class CheckoutServiceTest {
 
         AtomicReference<Orders> saved = stubCheckout(c, cart);
         stubAvailableCodes(p, 1);
-        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString())).thenAnswer(inv -> {
+        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString(),any())).thenAnswer(inv -> {
             saved.get().setStatus(OrderStatus.CANCELLED);   // otra petición (doble clic) lo canceló en medio
             return "PAYPAL-1";
         });
@@ -435,7 +438,7 @@ class CheckoutServiceTest {
         AtomicReference<Orders> saved = stubCheckout(c, cart);
         List<VirtualCode> codes = stubAvailableCodes(p, 2);
         IllegalStateException error = new IllegalStateException("PayPal down");
-        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString())).thenThrow(error);
+        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString(),any())).thenThrow(error);
         when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(codes);   // para freeReservedCodes
 
         // Act + Assert
@@ -1004,7 +1007,7 @@ class CheckoutServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = OrderStatus.class, names = "PENDING_PAYMENT", mode = EnumSource.Mode.EXCLUDE)
+    @EnumSource(value = OrderStatus.class, names = {"PENDING_PAYMENT", "CANCELLED"}, mode = EnumSource.Mode.EXCLUDE)
     @DisplayName("When reconciling an order that is not pending, it does nothing and does not call PayPal")
     void expireOrReconcile_notPending_doesNothing(OrderStatus status) {
         // Arrange
@@ -1039,7 +1042,7 @@ class CheckoutServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"CREATED", "APPROVED", "VOIDED"})
+    @ValueSource(strings = {"CREATED", "PAYER_ACTION_REQUIRED", "VOIDED"})
     @DisplayName("When PayPal confirms the order was not charged, the pending order is cancelled and its codes freed")
     void expireOrReconcile_paypalNotCompleted_releases(String paypalStatus) {
         // Arrange
@@ -1154,6 +1157,184 @@ class CheckoutServiceTest {
     }
 
     //  cancelOrder
+
+    //  expireOrReconcile: APPROVED (aprobada pero sin capturar)
+
+    @Test
+    @DisplayName("When PayPal says APPROVED and the order is pending, it captures it: PAID and codes SOLD")
+    void expireOrReconcile_approvedPending_captures() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 2);
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.getOrder("PP-1")).thenReturn(json("{\"status\":\"APPROVED\"}"));
+        when(paypalService.captureOrder("PP-1", CAPTURE_REQUEST_ID))
+                .thenReturn(captureJson("COMPLETED", "CAP-1", "COMPLETED", totalOf(pe)));
+
+        // Act
+        checkoutService.expireOrReconcile(10L);
+
+        // Assert
+        assertEquals(OrderStatus.PAID, pe.order().getStatus());
+        for (VirtualCode code : pe.codes()) assertEquals(CodeStatus.SOLD, code.getStatus());
+    }
+
+    @Test
+    @DisplayName("When PayPal says APPROVED but the order is CANCELLED, it never captures")
+    void expireOrReconcile_approvedCancelled_doesNotCapture() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 1);
+        pe.order().setStatus(OrderStatus.CANCELLED);
+        when(paypalService.getOrder("PP-1")).thenReturn(json("{\"status\":\"APPROVED\"}"));
+
+        // Act
+        checkoutService.expireOrReconcile(10L);
+
+        // Assert
+        assertEquals(OrderStatus.CANCELLED, pe.order().getStatus());
+        verify(paypalService, never()).captureOrder(any(), any());
+        verifyNoInteractions(virtualCodeRepository);
+    }
+
+    @Test
+    @DisplayName("When PayPal rejects the capture of an APPROVED order, it releases it")
+    void expireOrReconcile_approvedCaptureRejected_releases() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 2);
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.getOrder("PP-1")).thenReturn(json("{\"status\":\"APPROVED\"}"));
+        when(paypalService.captureOrder("PP-1", CAPTURE_REQUEST_ID))
+                .thenThrow(unprocessable("INSTRUMENT_DECLINED"));
+
+        // Act
+        checkoutService.expireOrReconcile(10L);
+
+        // Assert
+        assertEquals(OrderStatus.CANCELLED, pe.order().getStatus());
+        for (VirtualCode code : pe.codes()) assertEquals(CodeStatus.AVAILABLE, code.getStatus());
+    }
+
+    @Test
+    @DisplayName("When the capture answers 429, it rethrows and keeps the order pending")
+    void expireOrReconcile_approvedTooManyRequests_keepsPending() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 1);
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.getOrder("PP-1")).thenReturn(json("{\"status\":\"APPROVED\"}"));
+        when(paypalService.captureOrder("PP-1", CAPTURE_REQUEST_ID))
+                .thenThrow(httpClientError(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMIT"));
+
+        // Act + Assert
+        assertThrows(HttpClientErrorException.class, () -> checkoutService.expireOrReconcile(10L));
+        assertEquals(OrderStatus.PENDING_PAYMENT, pe.order().getStatus());
+        assertEquals(CodeStatus.RESERVED, pe.codes().get(0).getStatus());
+    }
+
+    @Test
+    @DisplayName("When the capture of an APPROVED order times out, it keeps the order pending")
+    void expireOrReconcile_approvedCaptureTimeout_keepsPending() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 1);
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.getOrder("PP-1")).thenReturn(json("{\"status\":\"APPROVED\"}"));
+        when(paypalService.captureOrder("PP-1", CAPTURE_REQUEST_ID))
+                .thenThrow(new ResourceAccessException("Read timed out"));
+
+        // Act + Assert
+        assertThrows(PaymentProcessingException.class, () -> checkoutService.expireOrReconcile(10L));
+        assertEquals(OrderStatus.PENDING_PAYMENT, pe.order().getStatus());
+        assertEquals(CodeStatus.RESERVED, pe.codes().get(0).getStatus());
+    }
+
+    //  expireOrReconcile: órdenes canceladas y capturas rechazadas
+
+    @Test
+    @DisplayName("When a CANCELLED order was charged anyway, it is refunded")
+    void expireOrReconcile_cancelledButCharged_refunds() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 1);
+        pe.order().setStatus(OrderStatus.CANCELLED);
+        when(paypalService.getOrder("PP-1"))
+                .thenReturn(captureJson("COMPLETED", "CAP-1", "COMPLETED", totalOf(pe)));
+        when(paypalService.refundCapture("CAP-1", "refund-order-10")).thenReturn("COMPLETED");
+
+        // Act
+        checkoutService.expireOrReconcile(10L);
+
+        // Assert
+        assertEquals(OrderStatus.REFUNDED, pe.order().getStatus());
+        verify(paypalService).refundCapture("CAP-1", "refund-order-10");
+    }
+
+    @Test
+    @DisplayName("When PayPal cannot be reached for a CANCELLED order, it throws so SQS retries")
+    void expireOrReconcile_cancelledPaypalUnreachable_throws() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 1);
+        pe.order().setStatus(OrderStatus.CANCELLED);
+        when(paypalService.getOrder("PP-1")).thenThrow(new ResourceAccessException("timeout"));
+
+        // Act + Assert
+        assertThrows(ResourceAccessException.class, () -> checkoutService.expireOrReconcile(10L));
+        assertEquals(OrderStatus.CANCELLED, pe.order().getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DECLINED", "FAILED"})
+    @DisplayName("When the capture was rejected, the pending order is released")
+    void expireOrReconcile_captureRejected_releases(String captureStatus) {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 2);
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.getOrder("PP-1"))
+                .thenReturn(captureJson("COMPLETED", "CAP-1", captureStatus, totalOf(pe)));
+
+        // Act
+        checkoutService.expireOrReconcile(10L);
+
+        // Assert
+        assertEquals(OrderStatus.CANCELLED, pe.order().getStatus());
+        for (VirtualCode code : pe.codes()) assertEquals(CodeStatus.AVAILABLE, code.getStatus());
+        verify(paypalService, never()).refundCapture(any(), any());
+    }
+
+    //  confirmPayment: otra petición terminó la compra
+
+    @Test
+    @DisplayName("When another request pays the order before the reservation check, it returns it as PAID")
+    void confirmPayment_paidByAnotherRequestBeforeCheck_returnsPaid() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrder(c, p, 1);
+        when(virtualCodeRepository.findByOrdersId(10L)).thenAnswer(inv -> {
+            pe.order().setStatus(OrderStatus.PAID);             // el webhook ganó la carrera
+            pe.codes().get(0).setStatus(CodeStatus.SOLD);
+            return pe.codes();
+        });
+
+        // Act
+        Orders result = checkoutService.confirmPayment("PP-1", c);
+
+        // Assert
+        assertEquals(OrderStatus.PAID, result.getStatus());
+        verify(paypalService, never()).captureOrder(any(), any());
+    }
 
     @Test
     @DisplayName("When cancelling an order that does not exist for the customer, it throws OrderNotFoundException")
@@ -1361,6 +1542,80 @@ class CheckoutServiceTest {
         verify(paypalService).refundCapture("CAP-1", "refund-order-10");
     }
 
+
+    //  checkout: datos del comprador para prellenar PayPal
+
+    @Test
+    @DisplayName("When checking out, it sends the customer email and phone to PayPal, with no postal code")
+    void checkout_valid_sendsPayerContactData() {
+        // Arrange
+        Customer c = fakeCustomer();
+        c.setEmail("juan@gmail.com");
+        c.setPhone("2461234567");
+
+        // Act
+        PayerData payer = checkoutAndCapturePayer(c);
+
+        // Assert
+        assertEquals("juan@gmail.com", payer.email());
+        assertEquals("2461234567", payer.phone());
+        assertNull(payer.postalCode());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "Juan Pérez,               Juan,        Pérez",
+            "Juan Pérez López,         Juan,        Pérez López",
+            "Juan Carlos Pérez López,  Juan Carlos, Pérez López",
+            "'  Juan   Pérez  ',       Juan,        Pérez"
+    })
+    @DisplayName("When the name has two or more words, it is split into given name and surname")
+    void checkout_fullName_isSplit(String fullName, String firstName, String lastName) {
+        // Arrange
+        Customer c = fakeCustomer();
+        c.setName(fullName);
+
+        // Act
+        PayerData payer = checkoutAndCapturePayer(c);
+
+        // Assert
+        assertEquals(firstName, payer.firstName());
+        assertEquals(lastName, payer.lastName());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "   ", "Juan"})
+    @DisplayName("When the name is missing or has a single word, no name is sent")
+    void checkout_incompleteName_isNotSent(String name) {
+        // Arrange
+        Customer c = fakeCustomer();
+        c.setName(name);
+
+        // Act
+        PayerData payer = checkoutAndCapturePayer(c);
+
+        // Assert
+        assertNull(payer.firstName());
+        assertNull(payer.lastName());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "12345", "246-123-4567", "+522461234567", "24612345678"})
+    @DisplayName("When the phone is not exactly 10 digits, it is not sent")
+    void checkout_invalidPhone_isNotSent(String phone) {
+        // Arrange
+        Customer c = fakeCustomer();
+        c.setPhone(phone);
+
+        // Act
+        PayerData payer = checkoutAndCapturePayer(c);
+
+        // Assert
+        assertNull(payer.phone());
+    }
+
     //  helpers
 
     /** Si ya lo agregaste a OrderFakes, borra este (el de la clase tiene prioridad sobre el import estático). */
@@ -1402,7 +1657,7 @@ class CheckoutServiceTest {
     }
 
     private void stubPaypalCreate() {
-        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString()))
+        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString(),any()))
                 .thenReturn("PAYPAL-1");
     }
 
@@ -1502,5 +1757,22 @@ class CheckoutServiceTest {
         lenient().when(ordersRepository.findById(10L)).thenReturn(Optional.of(o));
         lenient().when(ordersRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(o));
         return o;
+    }
+
+    /** Hace un checkout válido y devuelve los datos del comprador que recibió PayPal. */
+    private PayerData checkoutAndCapturePayer(Customer c) {
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p, 1);
+        stubCheckout(c, cart);
+        stubAvailableCodes(p, 1);
+        stubPaypalCreate();
+
+        checkoutService.checkout(c);
+
+        ArgumentCaptor<PayerData> payer =
+                ArgumentCaptor.forClass(PayerData.class);
+        verify(paypalService).createOrder(any(BigDecimal.class), eq("MXN"), anyString(), payer.capture());
+        return payer.getValue();
     }
 }

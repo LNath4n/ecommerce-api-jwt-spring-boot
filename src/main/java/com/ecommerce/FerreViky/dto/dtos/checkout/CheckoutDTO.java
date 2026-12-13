@@ -8,4 +8,7 @@ public class CheckoutDTO {
     public record CheckoutResponse(String orderId) {}
     public record PaypalOrderRequest(@NotBlank String orderId) {}
     public record ConfirmResponse(Long orderId, OrderStatus status) {}
+
+    public record PayerData(String email, String firstName, String lastName,
+                            String postalCode, String phone) {}
 }

@@ -1,5 +1,6 @@
 package com.ecommerce.FerreViky.service;
 
+import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.CustomerCartNotFoundException;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.EmptyCartException;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.QuantityExceededException;
@@ -34,6 +35,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -103,7 +105,8 @@ public class CheckoutService {
         try {
             // No waiting on PayPal inside the transaction
             paypalOrderId = paypalService.createOrder(
-                    order.getTotalAmount(), CURRENCY, "Pedido #" + order.getId());
+                    order.getTotalAmount(), CURRENCY, "Pedido #" + order.getId(),
+                    toPayerData(customer));
             log.info("PayPal order {} created for order {}", paypalOrderId, order.getId());
         } catch (RuntimeException e) {   // E6
             log.error("PayPal createOrder failed for order {}, releasing reservation", order.getId(), e);
@@ -303,7 +306,13 @@ public class CheckoutService {
         Boolean reservationOk = tx.execute(s -> hasValidReservation(order.getId()));
         if (!Boolean.TRUE.equals(reservationOk)) {
             log.warn("Reservation no longer valid for order {}, releasing it before charging", order.getId());
-            releaseOrder(order.getId());
+            releaseOrder(order.getId());   // no-op if it is no longer pending
+
+            // another request may have just finished the purchase
+            Orders current = getOrderOrThrow(order.getId());
+            if (current.getStatus() == OrderStatus.PAID) {
+                return current;
+            }
             throw new ReservationExpiredException(order.getId());
         }
 
@@ -434,18 +443,20 @@ public class CheckoutService {
     }
 
     /**
-     * Job entry point: completes the order if PayPal already charged it, otherwise cancels
-     * it. A pending order is never cancelled unless its state can be verified with PayPal.
-     * No-op if the order is not {@code PENDING_PAYMENT}.
-     *
+     * Job and webhook entry point: reconciles a pending or cancelled order with PayPal.
+     * Captures it if approved, settles it if charged (refunding if it was cancelled),
+     * and releases a pending order that has no charge.
      * @param orderId local order id
      */
     public void expireOrReconcile(Long orderId) {
-        // No lock on purpose: quick look before calling PayPal.
-        // The final decision is re-checked under lock in settleCapture / cancelPending.
+        // No lock on purpose: the final decision is re-checked under lock
         log.debug("Reconcile check for order {}", orderId);
         Orders o = getOrderOrThrow(orderId);
-        if (o.getStatus() != OrderStatus.PENDING_PAYMENT) {
+        boolean pending = o.getStatus() == OrderStatus.PENDING_PAYMENT;
+        // A cancelled order can still be charged (capture that finished late)
+        boolean cancelled = o.getStatus() == OrderStatus.CANCELLED;
+
+        if (!pending && !cancelled) {
             log.debug("Order {} is {}, nothing to reconcile", orderId, o.getStatus());
             return;
         }
@@ -455,22 +466,39 @@ public class CheckoutService {
             try {
                 res = paypalService.getOrder(o.getPaypalOrderId());
             } catch (RuntimeException e) {
-                // E10: cannot verify with PayPal, do NOT cancel
                 log.warn("Cannot verify order {} with PayPal, will retry", orderId, e);
+                if (cancelled) throw e;   // let SQS retry it, the job won't see it
                 return;
             }
 
-            log.debug("PayPal status for order {} is {}", orderId, res.path("status").asText());
-            if ("COMPLETED".equals(res.path("status").asText())) {
-                // E7: PayPal already charged but the order was still pending, finish it
-                log.warn("Order {} was captured in PayPal but still pending, settling", orderId);
-                settleCapture(orderId, res);
+            // approved by the buyer but not captured yet
+            if ("APPROVED".equals(res.path("status").asText())) {
+                if (!pending) return;            // cancelled: never capture
+                try {
+                    confirmOrder(o);             // same requestId, no double charge
+                } catch (HttpClientErrorException e) {
+                    if (e.getStatusCode().value() == 429) throw e;   // retry later
+                    releaseOrder(orderId);       // PayPal rejected the charge
+                }
                 return;
             }
+
+            if ("COMPLETED".equals(res.path("status").asText())) {
+                String capture = res.at("/purchase_units/0/payments/captures/0/status").asText();
+                boolean rejected = "DECLINED".equals(capture) || "FAILED".equals(capture);
+
+                if (!rejected) {
+                    log.warn("Order {} was captured in PayPal but is {}, settling", orderId, o.getStatus());
+                    settleCapture(orderId, res);
+                    return;
+                }
+            }
         }
-        // E7, E8: no charge (or the PayPal order was never created), release it
-        log.info("Order {} has no charge in PayPal, releasing it", orderId);
-        releaseOrder(orderId);
+
+        if (pending) {
+            log.info("Order {} has no charge in PayPal, releasing it", orderId);
+            releaseOrder(orderId);
+        }
     }
 
     /**
@@ -658,5 +686,42 @@ public class CheckoutService {
     private Orders getOrderForUpdateOrThrow(Long orderId) {
         return ordersRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new OrderNotFoundException(orderId));
+    }
+
+    /**
+     * Builds the payer data used to prefill the PayPal checkout form.
+     *
+     * <p>The customer's name is stored in a single field, so it is split with a heuristic:
+     * with 2 or 3 words the first one is the given name; with 4 or more, the first two are.
+     * The remaining words are the surname. A missing or single-word name is not sent.
+     *
+     * <p>The phone is sent only if it has exactly 10 digits. The postal code is always
+     * {@code null} because {@link Customer} does not store it.
+     *
+     * @param customer authenticated buyer
+     * @return the payer data; fields that cannot be prefilled are {@code null}, except the email,
+     *         which is passed as stored
+     */
+    private PayerData toPayerData(Customer customer) {
+        String firstName = null;
+        String lastName = null;
+
+        if (customer.getName() != null) {
+            String[] parts = customer.getName().trim().split("\\s+");
+            if (parts.length >= 2) {
+                // 2 o 3 palabras: 1 nombre. 4 o más: 2 nombres
+                int names = parts.length >= 4 ? 2 : 1;
+                firstName = String.join(" ", Arrays.copyOfRange(parts, 0, names));
+                lastName = String.join(" ", Arrays.copyOfRange(parts, names, parts.length));
+            }
+        }
+
+        // Solo se manda si son exactamente 10 dígitos, para que PayPal no rechace la orden
+        String phone = customer.getPhone() != null && customer.getPhone().matches("\\d{10}")
+                ? customer.getPhone()
+                : null;
+
+        return new PayerData(
+                customer.getEmail(), firstName, lastName, null, phone);
     }
 }

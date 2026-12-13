@@ -1,5 +1,6 @@
 package com.ecommerce.FerreViky.service;
 
+import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +14,7 @@ import tools.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -64,8 +66,37 @@ public class PaypalService {
         return accessToken;
     }
 
-    public String createOrder(BigDecimal total, String currency, String description) {
-        log.debug("Calling PayPal createOrder: total={} {} description={}", total, currency, description);
+
+    public String createOrder(BigDecimal total, String currency, String description, PayerData payer) {
+        log.debug("Calling PayPal createOrder: total={} {} description={} to {}", total, currency, description,payer);
+
+        Map<String, Object> paypal = new HashMap<>();
+        paypal.put("experience_context", Map.of(
+                "shipping_preference", "NO_SHIPPING",
+                "landing_page", "LOGIN",
+                "user_action", "PAY_NOW",
+                "locale", "es-MX"));
+
+        if (hasText(payer.email())) {
+            paypal.put("email_address", payer.email());
+        }
+        if (hasText(payer.firstName()) && hasText(payer.lastName())) {
+            paypal.put("name", Map.of(
+                    "given_name", payer.firstName(),
+                    "surname", payer.lastName()));
+        }
+        Map<String, Object> address = new HashMap<>();
+        address.put("country_code", "MX");
+        if (hasText(payer.postalCode())) {
+            address.put("postal_code", payer.postalCode());
+        }
+        paypal.put("address", address);
+        if (hasText(payer.phone())) {
+            paypal.put("phone", Map.of(
+                    "phone_type", "MOBILE",
+                    "phone_number", Map.of("national_number", payer.phone()))); // 10 dígitos, sin +52
+        }
+
         Map<String, Object> body = Map.of(
                 "intent", "CAPTURE",
                 "purchase_units", List.of(Map.of(
@@ -73,12 +104,7 @@ public class PaypalService {
                         "amount", Map.of(
                                 "currency_code", currency,
                                 "value", total.setScale(2, RoundingMode.HALF_UP).toPlainString()))),
-                "payment_source", Map.of(
-                        "paypal", Map.of(
-                                "experience_context", Map.of(
-                                        "shipping_preference", "NO_SHIPPING",
-                                        "landing_page", "LOGIN",
-                                        "user_action", "PAY_NOW"))));
+                "payment_source", Map.of("paypal", paypal));
 
         JsonNode res = rest.post()
                 .uri("/v2/checkout/orders")
@@ -196,5 +222,9 @@ public class PaypalService {
             }
         }
         return sb.append('"').toString();
+    }
+
+    private static boolean hasText(String s) {
+        return s != null && !s.isBlank();
     }
 }
