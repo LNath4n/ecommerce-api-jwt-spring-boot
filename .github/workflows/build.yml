@@ -43,7 +43,7 @@ jobs:
 
     env:
       SPRING_PROFILES_ACTIVE: dev   # enables the Seeder
-      SPRING_DOCKER_COMPOSE_ENABLED: "false"   # los services de arriba reemplazan al compose.yaml
+      SPRING_DOCKER_COMPOSE_ENABLED: "false"   # the services above replace compose.yaml
       DB_SERVER: localhost
       DB_NAME: ferreviky
       DB_USERNAME: postgres
@@ -157,13 +157,13 @@ jobs:
           role-to-assume: arn:aws:iam::181194339446:role/github-actions-ecr
           aws-region: us-east-1
 
-      - name: Desplegar en la EC2 con SSM
+      - name: Deploy to EC2 via SSM
         env:
           INSTANCE_ID: i-0b7172a766207f4db
         run: |
           STATE=$(aws ec2 describe-instances --instance-ids $INSTANCE_ID --query 'Reservations[0].Instances[0].State.Name' --output text)
           if [ "$STATE" != "running" ]; then
-            echo "::warning::La EC2 está '$STATE'. La imagen ya quedó en ECR y se desplegará cuando arranque."
+            echo "::warning::The EC2 instance is '$STATE'. The image is already in ECR and will be deployed when it starts."
             exit 0
           fi
 
@@ -172,7 +172,7 @@ jobs:
             [ "$PING" = "Online" ] && break
             sleep 10
           done
-          [ "$PING" = "Online" ] || { echo "El agente de SSM no está en línea"; exit 1; }
+          [ "$PING" = "Online" ] || { echo "The SSM agent is not online"; exit 1; }
 
           CMD_ID=$(aws ssm send-command \
             --instance-ids $INSTANCE_ID \
@@ -191,5 +191,39 @@ jobs:
 
           aws ssm get-command-invocation --command-id $CMD_ID --instance-id $INSTANCE_ID --query StandardOutputContent --output text
           aws ssm get-command-invocation --command-id $CMD_ID --instance-id $INSTANCE_ID --query StandardErrorContent --output text
-          echo "Estado final: $STATUS"
+          echo "Final status: $STATUS"
           [ "$STATUS" = "Success" ]
+
+      - name: Post-deploy canary
+        run: |
+          C=products-canary-deploy
+
+          # Wait until the canary can be started
+          for i in $(seq 1 12); do
+            S=$(aws synthetics get-canary --name $C --query Canary.Status.State --output text)
+            case $S in
+              READY|STOPPED) break ;;
+              RUNNING) aws synthetics stop-canary --name $C || true ;;
+            esac
+            sleep 5
+          done
+
+          START=$(date +%s)
+          aws synthetics start-canary --name $C
+
+          for i in $(seq 1 40); do
+            sleep 10
+            read -r STARTED STATE <<< "$(aws synthetics get-canary-runs --name $C --max-results 1 \
+              --query 'CanaryRuns[0].[Timeline.Started,Status.State]' --output text)"
+            [ "$STARTED" = "None" ] && continue
+            # Ignore any run that started before this deploy
+            [ "$(date -d "$STARTED" +%s)" -lt $((START - 10)) ] && continue
+            case $STATE in
+              PASSED) echo "Canary passed"; exit 0 ;;
+              FAILED)
+                aws synthetics get-canary-runs --name $C --max-results 1 \
+                  --query 'CanaryRuns[0].Status.StateReason' --output text
+                echo "Canary FAILED"; exit 1 ;;
+            esac
+          done
+          echo "No canary result in time"; exit 1
