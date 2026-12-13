@@ -145,7 +145,7 @@ jobs:
             181194339446.dkr.ecr.us-east-1.amazonaws.com/ferreviky:${{ github.sha }}
 
   deploy:
-    name: Deploy to ECS
+    name: Deploy to ECS (blue/green)
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -198,9 +198,11 @@ jobs:
             --query taskDefinition.taskDefinitionArn --output text)
           echo "arn=$ARN" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy to ECS
+      - name: Deploy to ECS (blue/green + canary)
         run: |
           NEW="${{ steps.td.outputs.arn }}"
+          C=products-canary-deploy
+          SD=""
 
           # Called when the deployment fails or ECS rolls back.
           # Everything is "|| true" so the diagnosis never hides the real error.
@@ -210,6 +212,14 @@ jobs:
             echo "::group::Service events"
             aws ecs describe-services --cluster $CLUSTER --services $SERVICE \
               --query 'services[0].events[:8].message' --output text | tr '\t' '\n' || true
+            echo "::endgroup::"
+
+            echo "::group::Service deployment"
+            if [ -n "$SD" ]; then
+              aws ecs describe-service-deployments --service-deployment-arns "$SD" \
+                --query 'serviceDeployments[0].{status:status,stage:lifecycleStage,reason:statusReason}' \
+                --output json || true
+            fi
             echo "::endgroup::"
 
             echo "::group::Last stopped tasks (reason / container reason / exit code)"
@@ -226,67 +236,93 @@ jobs:
             echo "::endgroup::"
 
             echo "::group::Hints"
-            echo "- 'unable to place a task': check the ASG max size and the task memory (one task per instance)."
+            echo "- 'unable to place a task': check the ASG max size and the task memory (blue + green need 2x memory)."
             echo "- 'unhealthy' / exit 137: the app did not answer /health/ready in time."
             echo "- If ECS rolled back, the previous revision is still serving traffic."
             echo "::endgroup::"
           }
 
+          # Runs the CloudWatch Synthetics canary. Returns 0 if it passed, 1 otherwise.
+          run_canary() {
+            # Wait until the canary can be started
+            for i in $(seq 1 12); do
+              S=$(aws synthetics get-canary --name $C --query Canary.Status.State --output text)
+              case $S in
+                READY|STOPPED) break ;;
+                RUNNING) aws synthetics stop-canary --name $C || true ;;
+              esac
+              sleep 5
+            done
+
+            START=$(date +%s)
+            aws synthetics start-canary --name $C
+
+            for i in $(seq 1 40); do
+              sleep 10
+              read -r STARTED STATE <<< "$(aws synthetics get-canary-runs --name $C --max-results 1 \
+                --query 'CanaryRuns[0].[Timeline.Started,Status.State]' --output text)"
+              [ "$STARTED" = "None" ] && continue
+              # Ignore any run that started before this deploy
+              [ "$(date -d "$STARTED" +%s)" -lt $((START - 10)) ] && continue
+              case $STATE in
+                PASSED) echo "Canary passed"; return 0 ;;
+                FAILED)
+                  aws synthetics get-canary-runs --name $C --max-results 1 \
+                    --query 'CanaryRuns[0].Status.StateReason' --output text
+                  echo "Canary FAILED"; return 1 ;;
+              esac
+            done
+            echo "No canary result in time"; return 1
+          }
+
+          # 1) Start the deployment
           aws ecs update-service --cluster $CLUSTER --service $SERVICE \
             --task-definition "$NEW" > /dev/null
+          sleep 5
 
-          # Wait up to ~15 minutes (the capacity provider may need to launch a 2nd instance)
-          for i in $(seq 1 90); do
-            read -r STATE TD <<< "$(aws ecs describe-services --cluster $CLUSTER --services $SERVICE \
-              --query 'services[0].deployments[?status==`PRIMARY`]|[0].[rolloutState,taskDefinition]' --output text)"
+          SD=$(aws ecs list-service-deployments --cluster $CLUSTER --service $SERVICE \
+            --query 'serviceDeployments[0].serviceDeploymentArn' --output text)
+          echo "Service deployment: $SD"
 
-            # If the primary revision is no longer ours, the circuit breaker rolled back
-            if [ "$TD" != "$NEW" ]; then
-              echo "The primary revision is no longer the one we deployed (rollback)."
-              show_failure
-              exit 1
+          # 2) Follow it. When traffic is on green (BAKE_TIME), run the canary.
+          #    If the canary fails, ask ECS to roll back to blue (still running during bake).
+          CANARY_DONE=0
+          for i in $(seq 1 150); do   # ~25 minutes (a 2nd EC2 instance may need to launch)
+            read -r STATUS STAGE <<< "$(aws ecs describe-service-deployments \
+              --service-deployment-arns "$SD" \
+              --query 'serviceDeployments[0].[status,lifecycleStage]' --output text)"
+            echo "status=$STATUS stage=$STAGE"
+
+            case $STATUS in
+              SUCCESSFUL)
+                if [ "$CANARY_DONE" = 1 ]; then
+                  echo "Deployment OK ($NEW)"; exit 0
+                fi
+                echo "::warning::Bake finished before the canary ran; running it now (no rollback possible)"
+                run_canary && exit 0 || exit 1 ;;
+              ROLLBACK_*|STOPPED|STOP_REQUESTED)
+                echo "ECS stopped or rolled back the deployment."
+                show_failure; exit 1 ;;
+            esac
+
+            if [ "$CANARY_DONE" = 0 ] && [ "$STAGE" = "BAKE_TIME" ]; then
+              CANARY_DONE=1
+              if ! run_canary; then
+                echo "::error::Canary failed during bake time, requesting rollback to the previous revision"
+                aws ecs stop-service-deployment --service-deployment-arn "$SD" --stop-type ROLLBACK
+                for j in $(seq 1 30); do
+                  R=$(aws ecs describe-service-deployments --service-deployment-arns "$SD" \
+                    --query 'serviceDeployments[0].status' --output text)
+                  echo "rollback status=$R"
+                  case $R in ROLLBACK_SUCCESSFUL|ROLLBACK_FAILED) break ;; esac
+                  sleep 10
+                done
+                show_failure; exit 1
+              fi
             fi
 
-            case $STATE in
-              COMPLETED) echo "Deployment OK ($NEW)"; exit 0 ;;
-              FAILED)    show_failure; exit 1 ;;
-            esac
             sleep 10
           done
           echo "Timed out waiting for the deployment"
           show_failure
           exit 1
-
-      - name: Post-deploy canary
-        run: |
-          C=products-canary-deploy
-
-          # Wait until the canary can be started
-          for i in $(seq 1 12); do
-            S=$(aws synthetics get-canary --name $C --query Canary.Status.State --output text)
-            case $S in
-              READY|STOPPED) break ;;
-              RUNNING) aws synthetics stop-canary --name $C || true ;;
-            esac
-            sleep 5
-          done
-
-          START=$(date +%s)
-          aws synthetics start-canary --name $C
-
-          for i in $(seq 1 40); do
-            sleep 10
-            read -r STARTED STATE <<< "$(aws synthetics get-canary-runs --name $C --max-results 1 \
-              --query 'CanaryRuns[0].[Timeline.Started,Status.State]' --output text)"
-            [ "$STARTED" = "None" ] && continue
-            # Ignore any run that started before this deploy
-            [ "$(date -d "$STARTED" +%s)" -lt $((START - 10)) ] && continue
-            case $STATE in
-              PASSED) echo "Canary passed"; exit 0 ;;
-              FAILED)
-                aws synthetics get-canary-runs --name $C --max-results 1 \
-                  --query 'CanaryRuns[0].Status.StateReason' --output text
-                echo "Canary FAILED"; exit 1 ;;
-            esac
-          done
-          echo "No canary result in time"; exit 1

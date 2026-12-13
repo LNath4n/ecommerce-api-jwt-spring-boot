@@ -28,18 +28,35 @@ REST API for an e-commerce platform built with Java 21 and Spring Boot. It provi
 | Data and messaging | PostgreSQL, Redis, DynamoDB, Amazon SQS |
 | Testing | JUnit, Mockito, Postman, Newman |
 | Local development | Docker Compose, Floci (local AWS services), Mailpit |
-| AWS | EC2, ECR, RDS, ElastiCache, S3, DynamoDB, SQS, IAM |
+| AWS | ECS on EC2, Application Load Balancer, ECR, RDS, ElastiCache, S3, DynamoDB, SQS, IAM, CloudWatch Synthetics |
 | CI/CD | GitHub Actions |
 
 ## Architecture
 
-```text
-Controller → Service → Repository → Entity
-```
+### Cloud architecture
 
-Controllers expose the REST API, services implement business logic, and repositories use Spring Data JPA. PayPal webhook events and order jobs are processed asynchronously by an SQS worker. In development, Floci supplies local DynamoDB and SQS endpoints; production uses AWS services.
+![AWS architecture](docs/architecture.svg)
 
-The GitHub Actions workflow runs tests, builds and pushes the container image to ECR, then deploys it to EC2 through AWS Systems Manager.
+### Application request flow
+
+![Application request flow](docs/application.svg)
+
+
+Controllers expose the REST API, services implement business logic, and repositories use Spring Data JPA. PayPal webhook events and order jobs are processed asynchronously by an SQS consumer running inside the API. In development, Floci supplies local DynamoDB and SQS endpoints; production uses AWS services.
+
+### Deployment pipeline
+
+![Deployment pipeline](docs/deploy-flow.svg)
+
+Every push and pull request runs the test job (unit tests and the Newman collection). Pushes to `main` that pass the tests continue to a build job, which pushes an image tagged with the commit SHA to Amazon ECR, and then to a deploy job:
+
+1. A new ECS task definition is registered with the new image. Secrets are referenced from AWS Systems Manager Parameter Store and resolved by ECS when the container starts.
+2. ECS runs a blue/green deployment. The green task starts and must pass the target group health checks (`/health/ready`) while the blue task keeps serving all production traffic.
+3. The Application Load Balancer then shifts production traffic to green. Both revisions keep running during a 10-minute bake time.
+4. During the bake time, a CloudWatch Synthetics canary runs against production. If it fails, the pipeline requests a rollback and traffic returns to the blue revision.
+5. When the bake time ends, ECS scales the blue revision down and the deployment completes.
+
+A failure at any stage fails the pipeline and leaves production on the last healthy revision. AWS Systems Manager Parameter Store supplies deployment secrets; it does not perform the deployment.
 
 ## Local setup
 
@@ -91,6 +108,7 @@ On macOS/Linux, use `./mvnw spring-boot:run`. The API listens at http://localhos
 - Liveness probe: `GET /health/live`
 - Readiness probe: `GET /health/ready`
 - Full dependency status: `GET /health` (includes PostgreSQL, Redis, DynamoDB, and SQS)
+- Runtime/build information: `GET /info` (ADMIN only; includes commit, deploy, and ECS task details when running on ECS)
 
 Swagger/OpenAPI is enabled in development and disabled in the production profile. The Postman collection used by CI is at `Postman/Postman Coleccion.postman_collection.json`.
 
