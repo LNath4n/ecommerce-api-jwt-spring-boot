@@ -145,54 +145,117 @@ jobs:
             181194339446.dkr.ecr.us-east-1.amazonaws.com/ferreviky:${{ github.sha }}
 
   deploy:
+    name: Deploy to ECS
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
       group: deploy-prod
       cancel-in-progress: false
+    env:
+      CLUSTER: ferreviky
+      SERVICE: ferreviky
+      FAMILY: ferreviky
+      ACCOUNT: "181194339446"
+      IMAGE_REPO: 181194339446.dkr.ecr.us-east-1.amazonaws.com/ferreviky
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::181194339446:role/github-actions-ecr
           aws-region: us-east-1
 
-      - name: Deploy to EC2 via SSM
-        env:
-          INSTANCE_ID: i-0b7172a766207f4db
+      - name: Register new task definition
+        id: td
         run: |
-          STATE=$(aws ec2 describe-instances --instance-ids $INSTANCE_ID --query 'Reservations[0].Instances[0].State.Name' --output text)
-          if [ "$STATE" != "running" ]; then
-            echo "::warning::The EC2 instance is '$STATE'. The image is already in ECR and will be deployed when it starts."
-            exit 0
-          fi
+          set -Eeuo pipefail
 
-          for i in $(seq 1 30); do
-            PING=$(aws ssm describe-instance-information --filters Key=InstanceIds,Values=$INSTANCE_ID --query 'InstanceInformationList[0].PingStatus' --output text)
-            [ "$PING" = "Online" ] && break
+          # Secrets: only the parameter NAMES under /myapp/ are listed here.
+          # ECS resolves the values at container start (never printed or stored).
+          # Same rename that the old deploy.sh did.
+          SECRETS=$(aws ssm get-parameters-by-path --path /myapp/ --recursive \
+            --query 'Parameters[].Name' --output json \
+            | jq --arg acc "$ACCOUNT" '[.[] | (split("/")|last) as $k |
+                {name: (if $k=="ORIGIN_VERIFY_SECRET" then "APP_ORIGIN_SECRET" else $k end),
+                 valueFrom: ("arn:aws:ssm:us-east-1:" + $acc + ":parameter" + .)}]')
+          [ "$(echo "$SECRETS" | jq length)" -gt 0 ] || { echo "Nothing found under /myapp/"; exit 1; }
+          echo "Deploying ${GITHUB_SHA::7} with $(echo "$SECRETS" | jq length) secrets"
+
+          # Copy the latest task definition, swap image, secrets and deploy metadata
+          aws ecs describe-task-definition --task-definition "$FAMILY" --query taskDefinition \
+            | jq --arg img "$IMAGE_REPO:${{ github.sha }}" \
+                 --arg sha "${GITHUB_SHA::7}" \
+                 --arg run "${{ github.run_number }}" \
+                 --argjson secrets "$SECRETS" '
+                .containerDefinitions[0].image = $img
+                | .containerDefinitions[0].secrets = $secrets
+                | .containerDefinitions[0].environment |=
+                    (map(select(.name != "APP_COMMIT" and .name != "APP_DEPLOY"))
+                     + [{name:"APP_COMMIT",value:$sha},{name:"APP_DEPLOY",value:$run}])
+                | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy)' \
+            > td.json
+
+          ARN=$(aws ecs register-task-definition --cli-input-json file://td.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to ECS
+        run: |
+          NEW="${{ steps.td.outputs.arn }}"
+
+          # Called when the deployment fails or ECS rolls back.
+          # Everything is "|| true" so the diagnosis never hides the real error.
+          show_failure() {
+            echo "::error title=ECS deployment failed::Open the groups below for the cause"
+
+            echo "::group::Service events"
+            aws ecs describe-services --cluster $CLUSTER --services $SERVICE \
+              --query 'services[0].events[:8].message' --output text | tr '\t' '\n' || true
+            echo "::endgroup::"
+
+            echo "::group::Last stopped tasks (reason / container reason / exit code)"
+            for T in $(aws ecs list-tasks --cluster $CLUSTER --desired-status STOPPED \
+                --query 'taskArns[:3]' --output text); do
+              aws ecs describe-tasks --cluster $CLUSTER --tasks $T \
+                --query 'tasks[0].[stoppedReason,containers[0].reason,containers[0].exitCode]' --output text || true
+            done
+            echo "::endgroup::"
+
+            echo "::group::Errors in the logs (last 15 minutes)"
+            echo "Note: may include errors from the previous version if it is still running."
+            aws logs tail /ferreviky/app --since 15m --filter-pattern ERROR --format short 2>&1 | tail -n 30 || true
+            echo "::endgroup::"
+
+            echo "::group::Hints"
+            echo "- 'unable to place a task': check the ASG max size and the task memory (one task per instance)."
+            echo "- 'unhealthy' / exit 137: the app did not answer /health/ready in time."
+            echo "- If ECS rolled back, the previous revision is still serving traffic."
+            echo "::endgroup::"
+          }
+
+          aws ecs update-service --cluster $CLUSTER --service $SERVICE \
+            --task-definition "$NEW" > /dev/null
+
+          # Wait up to ~15 minutes (the capacity provider may need to launch a 2nd instance)
+          for i in $(seq 1 90); do
+            read -r STATE TD <<< "$(aws ecs describe-services --cluster $CLUSTER --services $SERVICE \
+              --query 'services[0].deployments[?status==`PRIMARY`]|[0].[rolloutState,taskDefinition]' --output text)"
+
+            # If the primary revision is no longer ours, the circuit breaker rolled back
+            if [ "$TD" != "$NEW" ]; then
+              echo "The primary revision is no longer the one we deployed (rollback)."
+              show_failure
+              exit 1
+            fi
+
+            case $STATE in
+              COMPLETED) echo "Deployment OK ($NEW)"; exit 0 ;;
+              FAILED)    show_failure; exit 1 ;;
+            esac
             sleep 10
           done
-          [ "$PING" = "Online" ] || { echo "The SSM agent is not online"; exit 1; }
-
-          CMD_ID=$(aws ssm send-command \
-            --instance-ids $INSTANCE_ID \
-            --document-name AWS-RunShellScript \
-            --comment "deploy ${{ github.sha }}" \
-            --parameters 'commands=["/home/ec2-user/deploy.sh ${{ github.sha }} ${{ github.run_number }}"]' \
-            --timeout-seconds 600 \
-            --query Command.CommandId --output text)
-
-          STATUS=Pending
-          for i in $(seq 1 60); do
-            STATUS=$(aws ssm get-command-invocation --command-id $CMD_ID --instance-id $INSTANCE_ID --query Status --output text 2>/dev/null || echo Pending)
-            case $STATUS in Success|Failed|Cancelled|TimedOut) break ;; esac
-            sleep 10
-          done
-
-          aws ssm get-command-invocation --command-id $CMD_ID --instance-id $INSTANCE_ID --query StandardOutputContent --output text
-          aws ssm get-command-invocation --command-id $CMD_ID --instance-id $INSTANCE_ID --query StandardErrorContent --output text
-          echo "Final status: $STATUS"
-          [ "$STATUS" = "Success" ]
+          echo "Timed out waiting for the deployment"
+          show_failure
+          exit 1
 
       - name: Post-deploy canary
         run: |
