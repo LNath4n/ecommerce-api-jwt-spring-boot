@@ -40,18 +40,27 @@ public class RateLimitFilter extends OncePerRequestFilter {
     @Value("${app.ratelimit.enabled:true}")
     private boolean enabled;
 
+    @Value("${app.proxy.hops:2}")
+    private int proxyHops;   // 1 = CloudFront directo, 2 = CloudFront + ALB
+
 
     private String clientIp(HttpServletRequest request) {
         if (viaCloudFront(request)) {
             String xff = request.getHeader("X-Forwarded-For");
             if (StringUtils.hasText(xff)) {
                 String[] partes = xff.split(",");
-                String ip = partes[partes.length - 1].trim();   // la que añadió CloudFront // the one added by CloudFront
-                log.debug("Client IP {} taken from X-Forwarded-For (CloudFront), full header: {}", ip, xff);
-                return ip;
+                int idx = partes.length - Math.max(1, proxyHops);
+                if (idx >= 0) {
+                    String ip = partes[idx].trim();   // contando desde la derecha // counting from the right
+                    log.debug("Client IP {} taken from X-Forwarded-For (hops={}), full header: {}", ip, proxyHops, xff);
+                    return ip;
+                }
+                log.warn("X-Forwarded-For has {} entries but app.proxy.hops={}, using remote address {}",
+                        partes.length, proxyHops, request.getRemoteAddr());
+            } else {
+                log.warn("Request verified as CloudFront but X-Forwarded-For is missing, using remote address {}",
+                        request.getRemoteAddr());
             }
-            log.warn("Request verified as CloudFront but X-Forwarded-For is missing, using remote address {}",
-                    request.getRemoteAddr());
         }
         String remote = request.getRemoteAddr();
         log.debug("Client IP {} taken from remote address (not via CloudFront)", remote);
@@ -76,11 +85,11 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getServletPath();
         return !enabled
                 || "OPTIONS".equalsIgnoreCase(request.getMethod())
-                || "/health".equals(request.getServletPath())
-                || ("/cart".equals(request.getServletPath())
-                && "GET".equalsIgnoreCase(request.getMethod()));
+                || path.equals("/health") || path.startsWith("/health/")
+                || ("/cart".equals(path) && "GET".equalsIgnoreCase(request.getMethod()));
     }
 
     @Override
