@@ -40,6 +40,8 @@ class VirtualCodeServiceTest {
     @Mock private VirtualCodeRepository virtualCodeRepository;
     @Mock private ProductRepository productRepository;
     @Mock private CodeHasher codeHasher;
+    @Mock
+    private ProductCacheService productCache;
 
     @Captor
     private ArgumentCaptor<List<VirtualCode>> codesCaptor;

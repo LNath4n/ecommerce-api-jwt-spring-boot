@@ -7,7 +7,7 @@ import org.springframework.data.jpa.domain.Specification;
 import java.util.ArrayList;
 import java.util.List;
 
-public class ProductoSpecification {
+public class ProductSpecification {
 
     /** Matches active products visible in the storefront. */
     public static Specification<Product> activeOnly() {

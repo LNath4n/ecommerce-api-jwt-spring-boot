@@ -19,7 +19,7 @@ import com.ecommerce.FerreViky.repository.CategoryRepository;
 import com.ecommerce.FerreViky.repository.VirtualCodeRepository;
 import com.ecommerce.FerreViky.repository.ProductRepository;
 import com.ecommerce.FerreViky.service.storageService.contract.StorageService;
-import com.ecommerce.FerreViky.specification.ProductoSpecification;
+import com.ecommerce.FerreViky.specification.ProductSpecification;
 import com.ecommerce.FerreViky.utils.SlugUtil;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.AllArgsConstructor;
@@ -65,6 +65,7 @@ public class ProductService {
     private final CartItemRepository cartProductRepository;
     private final StorageService storageService;
     private final ViewCounterService viewCounterService;
+    private final ProductCacheService productCache;
 
     /**
      * Retrieves active products in paginated form.
@@ -85,14 +86,12 @@ public class ProductService {
      * @throws ProductNotFoundException if the product does not exist or is inactive
      */
     public PublicProductResponse getProductById(Long id) {
-        log.debug("Fetching product {}", id);
-        Product product = productRepository.findById(id)
-                .filter(Product::getActive)
-                .orElseThrow(() -> {
-                    log.debug("Product {} not found or inactive", id);
-                    return new ProductNotFoundException(id);
-                });
-        return recordViewAndConvert(product);
+        PublicProductResponse response = productCache.get(id, () -> toPublicResponse(
+                productRepository.findById(id)
+                        .filter(Product::getActive)
+                        .orElseThrow(() -> new ProductNotFoundException(id))));
+        viewCounterService.increment(id); // fuera del cache: se cuenta siempre
+        return response;
     }
 
     /**
@@ -103,14 +102,11 @@ public class ProductService {
      * @throws ProductNotFoundException if the product does not exist or is inactive
      */
     public PublicProductResponse getProductBySlug(String slug) {
-        log.debug("Fetching product by slug {}", slug);
-        Product product = productRepository.findBySlug(slug)
+        Long id = productCache.getId(slug, () -> productRepository.findBySlug(slug)
                 .filter(Product::getActive)
-                .orElseThrow(() -> {
-                    log.debug("Product with slug {} not found or inactive", slug);
-                    return new ProductNotFoundException(slug);
-                });
-        return recordViewAndConvert(product);
+                .map(Product::getId)
+                .orElseThrow(() -> new ProductNotFoundException(slug)));
+        return getProductById(id);
     }
 
     /**
@@ -129,10 +125,10 @@ public class ProductService {
     public Page<PublicProductResponse> searchProducts(String text, String platform, Long categoryId, Pageable pageable) {
         log.debug("Searching products: text={} platform={} categoryId={} pageable={}",
                 text, platform, categoryId, pageable);
-        Specification<Product> spec = ProductoSpecification.activeOnly()
-                .and(ProductoSpecification.byText(text))
-                .and(ProductoSpecification.withPlatform(platform))
-                .and(ProductoSpecification.withCategory(categoryId));
+        Specification<Product> spec = ProductSpecification.activeOnly()
+                .and(ProductSpecification.byText(text))
+                .and(ProductSpecification.withPlatform(platform))
+                .and(ProductSpecification.withCategory(categoryId));
 
         return toPublicPage(productRepository.findAll(spec, pageable));
     }
@@ -298,7 +294,13 @@ public class ProductService {
         }
 
         log.info("Product {} updated", productId);
-        return toPublicResponse(product);
+        PublicProductResponse response = toPublicResponse(product);
+        if (product.getActive()) {
+            productCache.putAfterCommit(response);
+        } else {
+            productCache.evictProducts(List.of(productId));
+        }
+        return response;
     }
 
     /**
@@ -337,6 +339,9 @@ public class ProductService {
             throw new ProductHasDependenciesException(productId);
         }
 
+        productCache.evictProducts(List.of(productId));
+        productCache.evictSlug(product.getSlug());
+
         log.info("Product {} deleted (had an image: {})", productId, imageKey != null);
         storageService.deleteAfterCommit(imageKey);
     }
@@ -357,6 +362,7 @@ public class ProductService {
     public void deactivateProduct(Long productId) {
         log.debug("Deactivating product {}", productId);
         findProductById(productId).setActive(false);
+        productCache.evictProducts(List.of(productId));
         log.info("Product {} deactivated", productId);
     }
 
@@ -384,6 +390,7 @@ public class ProductService {
                 file,
                 StorageService.StorageFolder.PRODUCTS,
                 Map.of("product-id", productId.toString())));
+        productCache.evictProducts(List.of(productId));
 
         log.info("Image uploaded for product {} (replaced a previous image: {})",
                 productId, previousImageKey != null);
@@ -409,6 +416,7 @@ public class ProductService {
 
         String key = product.getImageKey();
         product.setImageKey(null);
+        productCache.evictProducts(List.of(productId));
         log.info("Image removed from product {} (had an image: {})", productId, key != null);
         storageService.deleteAfterCommit(key);
 
@@ -456,22 +464,6 @@ public class ProductService {
      */
     private String normalizeSku(String sku) {
         return sku.trim().toUpperCase(Locale.ROOT);
-    }
-
-    /**
-     * Records a product view and converts it to its public representation.
-     *
-     * <p>The view count is incremented in the database and in the entity so the
-     * response contains the updated value.</p>
-     *
-     * @param product product whose view is being recorded
-     * @return the product's public details with the updated view count
-     */
-    private PublicProductResponse recordViewAndConvert(Product product) {
-        viewCounterService.increment(product.getId());
-        log.trace("View recorded for product {}", product.getId());
-        product.setViews(product.getViews() + 1);   // solo para la respuesta, no se guarda
-        return toPublicResponse(product);
     }
 
     /**
