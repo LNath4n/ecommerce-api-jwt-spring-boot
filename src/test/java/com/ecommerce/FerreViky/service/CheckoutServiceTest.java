@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.*;
@@ -68,7 +69,12 @@ class CheckoutServiceTest {
     @Mock
     private OrderQueueService orderQueue;
     @Mock
+    private ProductCacheService productCache;
+    @Mock
     private PlatformTransactionManager transactionManager;
+
+    @Mock
+    private EntityManager em;
 
     // Se construye a mano en setUp (necesita un TransactionTemplate real), por eso no lleva @InjectMocks
     private CheckoutService checkoutService;
@@ -85,7 +91,8 @@ class CheckoutServiceTest {
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         checkoutService = new CheckoutService(
                 cartRepository, ordersRepository, virtualCodeRepository,
-                paypalService, orderQueue, tx);
+                paypalService, orderQueue, productCache, tx);
+        ReflectionTestUtils.setField(checkoutService, "em", em);
         ReflectionTestUtils.setField(checkoutService, "reservationMinutes", 15);
         ReflectionTestUtils.setField(checkoutService, "expirationDelaySeconds", 900);
     }
@@ -1616,9 +1623,193 @@ class CheckoutServiceTest {
         assertNull(payer.phone());
     }
 
+    //  confirmFromWebhook (CHECKOUT.ORDER.APPROVED)
+
+    @Test
+    @DisplayName("When no local order has the webhook PayPal id, it throws OrderNotFoundException and never calls PayPal")
+    void confirmFromWebhook_notFound_throwsOrderNotFound() {
+        // Arrange
+        when(ordersRepository.findByPaypalOrderId("PP-X")).thenReturn(Optional.empty());
+
+        // Act + Assert
+        assertThrows(OrderNotFoundException.class, () -> checkoutService.confirmFromWebhook("PP-X"));
+        verifyNoInteractions(paypalService);
+    }
+
+    @Test
+    @DisplayName("When the webhook arrives for a pending order, it finds it without a customer and captures it: PAID and codes SOLD")
+    void confirmFromWebhook_pending_capturesAndMarksPaid() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p, 2);
+        Pending pe = stubPendingOrderById(c, p, 2);
+        stubFindByPaypalOrderId(pe.order());
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
+        when(paypalService.captureOrder("PP-1", CAPTURE_REQUEST_ID))
+                .thenReturn(captureJson("COMPLETED", "CAP-1", "COMPLETED", totalOf(pe)));
+
+        // Act
+        Orders result = checkoutService.confirmFromWebhook("PP-1");
+
+        // Assert
+        assertEquals(OrderStatus.PAID, result.getStatus());
+        assertEquals("CAP-1", result.getPaypalCaptureId());
+        for (VirtualCode code : pe.codes()) assertEquals(CodeStatus.SOLD, code.getStatus());
+        assertTrue(cart.getItems().isEmpty());
+        verify(ordersRepository, never()).findByPaypalOrderIdAndBuyer(any(), any());   // el webhook no tiene sesión
+    }
+
+    @Test
+    @DisplayName("When capturing from the webhook, it uses the same request id as the buyer flow so PayPal never charges twice")
+    void confirmFromWebhook_usesSameCaptureRequestIdAsBuyerFlow() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 1);
+        stubFindByPaypalOrderId(pe.order());
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.captureOrder("PP-1", CAPTURE_REQUEST_ID))
+                .thenReturn(captureJson("COMPLETED", "CAP-1", "COMPLETED", totalOf(pe)));
+
+        // Act
+        checkoutService.confirmFromWebhook("PP-1");
+
+        // Assert
+        verify(paypalService).captureOrder("PP-1", "capture-order-10");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PAID", "REFUNDED"})
+    @DisplayName("When the webhook arrives for an order already PAID or REFUNDED, it returns it without calling PayPal (idempotent)")
+    void confirmFromWebhook_alreadyProcessed_returnsWithoutCapturing(OrderStatus status) {
+        // Arrange
+        Orders order = stubOrderById(status, "CAP-1");
+        stubFindByPaypalOrderId(order);
+
+        // Act
+        Orders result = checkoutService.confirmFromWebhook("PP-1");
+
+        // Assert
+        assertSame(order, result);
+        verifyNoInteractions(paypalService);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PENDING_PAYMENT", "PAID", "REFUNDED"}, mode = EnumSource.Mode.EXCLUDE)
+    @DisplayName("When the webhook arrives for an order in a non payable status, it throws OrderNotPayableException")
+    void confirmFromWebhook_notPayableStatus_throwsOrderNotPayable(OrderStatus status) {
+        // Arrange
+        Orders order = stubOrderById(status, null);
+        stubFindByPaypalOrderId(order);
+
+        // Act + Assert
+        assertThrows(OrderNotPayableException.class, () -> checkoutService.confirmFromWebhook("PP-1"));
+        verifyNoInteractions(paypalService);
+    }
+
+    @Test
+    @DisplayName("When the reservation expired before the webhook, it releases the order, throws ReservationExpiredException and does not capture")
+    void confirmFromWebhook_reservationLost_releasesAndThrows() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 2);                     // espera 2 códigos
+        stubFindByPaypalOrderId(pe.order());
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(List.of());   // ya no hay códigos ligados
+
+        // Act + Assert
+        assertThrows(ReservationExpiredException.class, () -> checkoutService.confirmFromWebhook("PP-1"));
+        verify(paypalService, never()).captureOrder(any(), any());
+        assertEquals(OrderStatus.CANCELLED, pe.order().getStatus());
+    }
+
+    //  reconcileFromWebhook (capture completed, denied, etc.)
+
+    @Test
+    @DisplayName("When reconciling from the webhook and no local order has that PayPal id, it throws OrderNotFoundException")
+    void reconcileFromWebhook_notFound_throwsOrderNotFound() {
+        // Arrange
+        when(ordersRepository.findByPaypalOrderId("PP-X")).thenReturn(Optional.empty());
+
+        // Act + Assert
+        assertThrows(OrderNotFoundException.class, () -> checkoutService.reconcileFromWebhook("PP-X"));
+        verifyNoInteractions(paypalService);
+    }
+
+    @Test
+    @DisplayName("When the webhook reports a charge PayPal really made, it reconciles the pending order: PAID and codes SOLD")
+    void reconcileFromWebhook_paypalCompleted_settlesAsPaid() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p, 2);
+        Pending pe = stubPendingOrderById(c, p, 2);
+        stubFindByPaypalOrderId(pe.order());
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
+        when(paypalService.getOrder("PP-1"))
+                .thenReturn(captureJson("COMPLETED", "CAP-1", "COMPLETED", totalOf(pe)));
+
+        // Act
+        checkoutService.reconcileFromWebhook("PP-1");
+
+        // Assert
+        assertEquals(OrderStatus.PAID, pe.order().getStatus());
+        assertEquals("CAP-1", pe.order().getPaypalCaptureId());
+        for (VirtualCode code : pe.codes()) assertEquals(CodeStatus.SOLD, code.getStatus());
+        assertTrue(cart.getItems().isEmpty());
+    }
+
+    @Test
+    @DisplayName("When the webhook arrives but PayPal did not charge the order, the pending order is cancelled and its codes freed")
+    void reconcileFromWebhook_paypalNotCharged_releases() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Pending pe = stubPendingOrderById(c, p, 2);
+        stubFindByPaypalOrderId(pe.order());
+        when(virtualCodeRepository.findByOrdersId(10L)).thenReturn(pe.codes());
+        when(paypalService.getOrder("PP-1")).thenReturn(json("{\"status\":\"VOIDED\"}"));
+
+        // Act
+        checkoutService.reconcileFromWebhook("PP-1");
+
+        // Assert
+        assertEquals(OrderStatus.CANCELLED, pe.order().getStatus());
+        for (VirtualCode code : pe.codes()) {
+            assertEquals(CodeStatus.AVAILABLE, code.getStatus());
+            assertNull(code.getOrders());
+        }
+        verify(paypalService, never()).captureOrder(any(), any());
+    }
+
+    @Test
+    @DisplayName("When the webhook arrives for an order that is already resolved, it does nothing and does not call PayPal")
+    void reconcileFromWebhook_alreadyResolved_doesNothing() {
+        // Arrange
+        Orders order = stubOrderById(OrderStatus.PAID, "CAP-1");
+        stubFindByPaypalOrderId(order);
+
+        // Act
+        checkoutService.reconcileFromWebhook("PP-1");
+
+        // Assert
+        assertEquals(OrderStatus.PAID, order.getStatus());
+        verifyNoInteractions(paypalService);
+        verifyNoInteractions(virtualCodeRepository);
+    }
+
+    /** Para los webhooks: la orden se busca solo por paypalOrderId, sin customer. */
+    private void stubFindByPaypalOrderId(Orders order) {
+        when(ordersRepository.findByPaypalOrderId("PP-1")).thenReturn(Optional.of(order));
+    }
+
     //  helpers
 
-    /** Si ya lo agregaste a OrderFakes, borra este (el de la clase tiene prioridad sobre el import estático). */
     private static OrderItem addOrderItem(Orders order, Product product, int quantity, BigDecimal unitPrice) {
         OrderItem item = new OrderItem();
         item.setOrders(order);

@@ -37,6 +37,8 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
+
 import static com.ecommerce.FerreViky.utils.ProductFakes.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,12 +64,18 @@ class ProductServiceTest {
 
     @Mock
     private ViewCounterService viewCounterService;
+    @Mock
+    private ProductCacheService productCache;
 
     private Pageable pageable;
 
     @BeforeEach
     void setUp() {
         pageable = PageRequest.of(0, 10);
+        lenient().when(productCache.get(any(), any()))
+                .thenAnswer(inv -> inv.<Supplier<PublicProductResponse>>getArgument(1).get());
+        lenient().when(productCache.getId(any(), any()))
+                .thenAnswer(inv -> inv.<Supplier<Long>>getArgument(1).get());
     }
 
 
@@ -402,7 +410,7 @@ class ProductServiceTest {
         Product p = fakeProduct();
         p.setViews(0L); // partimos de un valor conocido
         String url = "http://img.com/abc.png";
-        PublicProductResponse esperado = expectedPublicProduct(p, url, 5, b -> b.views = 1L);
+        PublicProductResponse esperado = expectedPublicProduct(p, url, 5, b -> b.views = 0L);
 
         when(productRepository.findById(p.getId())).thenReturn(Optional.of(p));
         when(storageService.getPublicUrl(p.getImageKey())).thenReturn(url);
@@ -421,9 +429,10 @@ class ProductServiceTest {
         Product p = fakeProduct();
         p.setViews(0L);
         String url = "http://img.com/abc.png";
-        PublicProductResponse esperado = expectedPublicProduct(p, url, 7, b -> b.views = 1L);
+        PublicProductResponse esperado = expectedPublicProduct(p, url, 7, b -> b.views = 0L);
 
         when(productRepository.findBySlug(p.getSlug())).thenReturn(Optional.of(p));
+        when(productRepository.findById(p.getId())).thenReturn(Optional.of(p));
         when(storageService.getPublicUrl(p.getImageKey())).thenReturn(url);
         when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), CodeStatus.AVAILABLE)).thenReturn(7L);
 

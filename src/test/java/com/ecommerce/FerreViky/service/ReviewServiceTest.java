@@ -50,6 +50,8 @@ class ReviewServiceTest {
 
     @Mock private ReviewRepository reviewRepository;
     @Mock private ProductRepository productRepository;
+    @Mock
+    private ProductCacheService productCache;
 
     @InjectMocks private ReviewService reviewService;
 

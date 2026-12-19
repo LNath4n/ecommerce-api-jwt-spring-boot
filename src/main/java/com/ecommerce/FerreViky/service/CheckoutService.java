@@ -22,12 +22,17 @@ import com.ecommerce.FerreViky.models.VirtualCode.CodeStatus;
 import com.ecommerce.FerreViky.repository.CartRepository;
 import com.ecommerce.FerreViky.repository.OrdersRepository;
 import com.ecommerce.FerreViky.repository.VirtualCodeRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
@@ -35,10 +40,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 /**
  * PayPal checkout for virtual-code products.
@@ -55,11 +57,15 @@ import java.util.Optional;
  * <ol>
  *   <li>To modify an order, lock it first ({@code FOR UPDATE}) and then check its status.
  *       The lock query must be the first read of that order in the transaction, otherwise
- *       Hibernate returns the stale copy it already loaded.</li>
+ *       Hibernate returns the stale copy it already loaded. As a safety net,
+ *       {@link #getOrderForUpdateOrThrow(Long)} also refreshes the entity with a lock.</li>
  *   <li>Lock order is always cart, then order, then codes. A step may skip a level but
  *       never go backwards.</li>
  *   <li>PayPal is never called while holding a lock or inside a transaction.</li>
  * </ol>
+ *
+ * <p>Requires {@code spring.jpa.open-in-view=false}, so every repository call outside a
+ * transaction uses its own persistence context and reads fresh data.
  */
 @Service
 @RequiredArgsConstructor
@@ -73,7 +79,12 @@ public class CheckoutService {
     private final VirtualCodeRepository virtualCodeRepository;
     private final PaypalService paypalService;
     private final OrderQueueService orderQueue;
+    private final ProductCacheService productCache;
     private final TransactionTemplate tx;
+
+    // Not final, so Lombok leaves it out of the constructor; Spring injects it.
+    @PersistenceContext
+    private EntityManager em;
 
     @Value("${orders.expiration.minutes}")
     private int reservationMinutes;
@@ -127,8 +138,15 @@ public class CheckoutService {
             o.setPaypalOrderId(paypalOrderId);
         });
 
-        // E7: schedule the expiration/reconciliation through SQS
-        orderQueue.enqueueExpiration(order.getId(), expirationDelaySeconds);
+        // E7: schedule the expiration/reconciliation through SQS.
+        // If SQS fails the PayPal order is already valid and saved, so the buyer must not get
+        // a 500: the backup job releases the order if it is never paid.
+        try {
+            orderQueue.enqueueExpiration(order.getId(), expirationDelaySeconds);
+        } catch (RuntimeException e) {
+            log.error("Could not enqueue expiration for order {}, relying on the backup job",
+                    order.getId(), e);
+        }
 
         log.info("Checkout completed for order {} (paypal {})", order.getId(), paypalOrderId);
         return paypalOrderId;   // Returned to Angular
@@ -213,6 +231,11 @@ public class CheckoutService {
         }
 
         order.setTotalAmount(total);
+        // Evicted only after the commit, so nobody re-caches the old data in between
+        evictProductsAfterCommit(items.stream()
+                .map(i -> i.getProduct().getId())
+                .toList());
+
         log.info("Order {} reserved: {} items, total={} {}, expires at {}",
                 order.getId(), items.size(), total, CURRENCY, expiresAt);
         return order;
@@ -435,7 +458,14 @@ public class CheckoutService {
             refundOrder(orderId);
             result = getOrderOrThrow(orderId);
             if (result.getStatus() == OrderStatus.FAILED) {   // E15: refund failed, retry via queue
-                orderQueue.enqueueRefund(orderId, 60);
+                // The buyer was already charged: an SQS failure here must not turn into an error
+                // response. Logged as error so it triggers an alert (this is money).
+                try {
+                    orderQueue.enqueueRefund(orderId, 60);
+                } catch (RuntimeException e) {
+                    log.error("CHARGED ORDER {} IS FAILED and the refund retry could not be enqueued, "
+                            + "manual or backup-job refund needed", orderId, e);
+                }
             }
         }
         log.info("Order {} settled with final status {}", orderId, result.getStatus());
@@ -613,15 +643,44 @@ public class CheckoutService {
      */
     private void freeReservedCodes(Long orderId) {
         int released = 0;
+        Set<Long> productIds = new HashSet<>();   // no duplicates
         for (VirtualCode c : virtualCodeRepository.findByOrdersId(orderId)) {
             if (c.getStatus() == CodeStatus.RESERVED) {
                 c.setStatus(CodeStatus.AVAILABLE);
                 c.setOrders(null);
                 c.setExpiresAt(null);
+                productIds.add(c.getProduct().getId());
                 released++;
             }
         }
+        evictProductsAfterCommit(productIds);
         log.debug("Released {} reserved codes of order {}", released, orderId);
+    }
+
+    /**
+     * Evicts the products from the cache only after the surrounding transaction commits,
+     * so no other request can re-cache the old data in between. On rollback nothing is
+     * evicted (nothing changed). Outside a transaction it evicts immediately.
+     */
+    private void evictProductsAfterCommit(Collection<Long> productIds) {
+        if (productIds.isEmpty()) return;
+        List<Long> ids = List.copyOf(productIds);
+
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            productCache.evictProducts(ids);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                try {
+                    productCache.evictProducts(ids);
+                } catch (RuntimeException e) {
+                    // the data is already committed, a cache failure must not fail the request
+                    log.warn("Cache eviction failed for products {}", ids, e);
+                }
+            }
+        });
     }
 
     /**
@@ -680,12 +739,18 @@ public class CheckoutService {
     /**
      * Loads the order with {@code SELECT ... FOR UPDATE}.
      *
-     * @implNote Must be called inside an active transaction, and before any other read of
-     *           the same order in that transaction.
+     * <p>If the entity was already in the persistence context, Hibernate returns that stale
+     * copy even though the locking query read the fresh row. The refresh with a lock forces
+     * a re-read (with a lock on purpose: under MySQL REPEATABLE READ a plain SELECT would
+     * read the transaction snapshot). It is a cheap extra SELECT when the entity is new.
+     *
+     * @implNote Must be called inside an active transaction.
      */
     private Orders getOrderForUpdateOrThrow(Long orderId) {
-        return ordersRepository.findByIdForUpdate(orderId)
+        Orders o = ordersRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new OrderNotFoundException(orderId));
+        em.refresh(o, LockModeType.PESSIMISTIC_WRITE);
+        return o;
     }
 
     /**
@@ -709,14 +774,14 @@ public class CheckoutService {
         if (customer.getName() != null) {
             String[] parts = customer.getName().trim().split("\\s+");
             if (parts.length >= 2) {
-                // 2 o 3 palabras: 1 nombre. 4 o más: 2 nombres
+                // 2 or 3 words: 1 given name. 4 or more: 2 given names
                 int names = parts.length >= 4 ? 2 : 1;
                 firstName = String.join(" ", Arrays.copyOfRange(parts, 0, names));
                 lastName = String.join(" ", Arrays.copyOfRange(parts, names, parts.length));
             }
         }
 
-        // Solo se manda si son exactamente 10 dígitos, para que PayPal no rechace la orden
+        // Sent only if exactly 10 digits, so PayPal does not reject the order
         String phone = customer.getPhone() != null && customer.getPhone().matches("\\d{10}")
                 ? customer.getPhone()
                 : null;

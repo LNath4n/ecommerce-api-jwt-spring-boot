@@ -20,7 +20,6 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.stream.Collectors;
 
 @Component
 @Profile("dev")
@@ -50,32 +49,90 @@ public class AdminSeeder implements CommandLineRunner {
                     .build());
         }
 
-        Product product = productRepository.findBySku("DEMO-PRODUCT-001")
+        seedProducts();
+    }
+
+    private void seedProducts() {
+        seedProduct(
+                "DEMO-PRODUCT-001",
+                "Producto de prueba",
+                "producto-de-prueba",
+                "Producto de ejemplo para probar compras y códigos.",
+                "Demo",
+                "49.99",
+                "25.00",
+                "Ve a Steam");
+
+        seedProduct(
+                "DEMO-PRODUCT-002",
+                "Antivirus de prueba",
+                "antivirus-de-prueba",
+                "Licencia de antivirus de ejemplo por 1 año.",
+                "Windows",
+                "199.99",
+                "120.00",
+                "Abre el antivirus e ingresa el código en la sección de activación.");
+
+        seedProduct(
+                "DEMO-PRODUCT-003",
+                "Suite de oficina de prueba",
+                "suite-de-oficina-de-prueba",
+                "Licencia de ejemplo para una suite de oficina.",
+                "Windows",
+                "499.99",
+                "320.00",
+                "Inicia sesión en tu cuenta y canjea el código.");
+
+        seedProduct(
+                "DEMO-PRODUCT-004",
+                "Editor de video de prueba",
+                "editor-de-video-de-prueba",
+                "Licencia de ejemplo para un editor de video.",
+                "Mac",
+                "349.99",
+                "210.00",
+                "Abre el editor y pega el código en el menú de licencia.");
+    }
+
+    private void seedProduct(String sku,
+                             String name,
+                             String slug,
+                             String description,
+                             String platform,
+                             String salePrice,
+                             String costPrice,
+                             String redemptionInstructions) {
+        Product product = productRepository.findBySku(sku)
                 .orElseGet(() -> {
                     Product demoProduct = new Product();
-                    demoProduct.setSku("DEMO-PRODUCT-001");
-                    demoProduct.setName("Producto de prueba");
-                    demoProduct.setSlug("producto-de-prueba");
-                    demoProduct.setDescription("Producto de ejemplo para probar compras y códigos.");
-                    demoProduct.setPlatform("Demo");
+                    demoProduct.setSku(sku);
+                    demoProduct.setName(name);
+                    demoProduct.setSlug(slug);
+                    demoProduct.setDescription(description);
+                    demoProduct.setPlatform(platform);
                     demoProduct.setType(ProductType.SOFTWARE);
                     demoProduct.setRegion("GLOBAL");
                     demoProduct.setCurrency("MXN");
-                    demoProduct.setSalePrice(new BigDecimal("49.99"));
-                    demoProduct.setCostPrice(new BigDecimal("25.00"));
-                    demoProduct.setRedemptionInstructions("Ve a Steam");
+                    demoProduct.setSalePrice(new BigDecimal(salePrice));
+                    demoProduct.setCostPrice(new BigDecimal(costPrice));
+                    demoProduct.setRedemptionInstructions(redemptionInstructions);
                     demoProduct.setActive(true);
                     return productRepository.save(demoProduct);
                 });
 
-        List<String> codes = List.of(
-                "DEMO-PRODUCT-CODE-001",
-                "DEMO-PRODUCT-CODE-002",
-                "DEMO-PRODUCT-CODE-003");
+        seedCodes(product, sku);
+    }
+
+    private void seedCodes(Product product, String sku) {
+        // DEMO-PRODUCT-001 -> DEMO-PRODUCT-CODE-001 (se conservan los códigos originales)
+        String prefix = sku.equals("DEMO-PRODUCT-001")
+                ? "DEMO-PRODUCT-CODE-"
+                : sku + "-CODE-";
 
         // hash -> code
         Map<String, String> codesByHash = new LinkedHashMap<>();
-        for (String code : codes) {
+        for (int i = 1; i <= 3; i++) {
+            String code = prefix + String.format("%03d", i);
             codesByHash.putIfAbsent(codeHasher.hash(code), code);
         }
 
@@ -97,7 +154,6 @@ public class AdminSeeder implements CommandLineRunner {
             virtualCodeRepository.saveAll(codesToSave);
         }
     }
-
 
     private void seedQaClients() {
         for (int i = 1; i <= 3; i++) {

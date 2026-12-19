@@ -24,6 +24,8 @@ public class VirtualCodeService {
     private final VirtualCodeRepository virtualCodeRepository;
     private final ProductRepository productRepository;
     private final CodeHasher codeHasher;
+    private final ProductCacheService productCache;
+
     /**
      * Adds new codes to a product. They are created with the {@code AVAILABLE} status.
      *
@@ -80,7 +82,7 @@ public class VirtualCodeService {
             log.warn("Codes rejected for product {}: duplicate detected by the database (concurrent insert)", productId);
             throw new DuplicateCodesException(0); // Race condition / Carrera
         }
-
+        productCache.evictProducts(List.of(productId));
         log.info("{} codes added to product {}", newCodes.size(), productId);
         return newCodes.size();
     }

@@ -1,8 +1,10 @@
 package com.ecommerce.FerreViky.configuration;
 
 
+import com.ecommerce.FerreViky.dto.dtos.product.ProductDTO.PublicProductResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.cache.autoconfigure.RedisCacheManagerBuilderCustomizer;
 import org.springframework.cache.Cache;
 import org.springframework.cache.annotation.CachingConfigurer;
 import org.springframework.cache.annotation.EnableCaching;
@@ -12,6 +14,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.serializer.GenericJacksonJsonRedisSerializer;
+import org.springframework.data.redis.serializer.JacksonJsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
@@ -44,6 +47,13 @@ public class CacheConfig implements CachingConfigurer {
                         .fromSerializer(new StringRedisSerializer()))//Llaves Legibles
                 .serializeValuesWith(RedisSerializationContext.SerializationPair
                         .fromSerializer(serializer));//Valores Json
+    }
+
+    @Bean
+    public RedisCacheManagerBuilderCustomizer productosCache() {
+        return builder -> builder.withCacheConfiguration("productos",
+                cacheConfiguration().serializeValuesWith(RedisSerializationContext.SerializationPair
+                        .fromSerializer(new JacksonJsonRedisSerializer<>(PublicProductResponse.class))));
     }
 
     @Override

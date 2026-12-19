@@ -19,6 +19,7 @@ import com.ecommerce.FerreViky.repository.ReviewRepository;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -57,6 +58,7 @@ public class ReviewService {
      */
     @EvictTopProductos
     @Transactional
+    @CacheEvict(value = "productos", key = "#productId")
     public ReviewResponse create(Long productId, Customer customer, ReviewRequest req) {
         log.debug("Creating review: productId={}, customerId={}", productId, customer.getId());
         validate(req);
@@ -111,6 +113,7 @@ public class ReviewService {
      */
     @EvictTopProductos
     @Transactional
+    @CacheEvict(value = "productos", key = "#productId")
     public ReviewResponse update(Long productId, Customer customer, ReviewRequest req) {
         log.debug("Updating review: productId={}, customerId={}", productId, customer.getId());
         validate(req);
@@ -140,6 +143,7 @@ public class ReviewService {
      */
     @EvictTopProductos
     @Transactional
+    @CacheEvict(value = "productos", key = "#productId")
     public void delete(Long productId, Customer customer) {
         log.debug("Deleting review: productId={}, customerId={}", productId, customer.getId());
 
