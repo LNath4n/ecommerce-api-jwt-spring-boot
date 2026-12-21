@@ -87,7 +87,7 @@ public class CheckoutController {
     })
     @PostMapping
     public CheckoutResponse checkout(@AuthenticationPrincipal Customer customer) {
-        return new CheckoutResponse(checkoutService.checkout(customer));
+        return checkoutService.checkout(customer);
     }
 
     @Operation(

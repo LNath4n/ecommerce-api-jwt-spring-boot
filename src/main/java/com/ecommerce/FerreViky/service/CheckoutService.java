@@ -1,6 +1,7 @@
 package com.ecommerce.FerreViky.service;
 
 import com.ecommerce.FerreViky.configuration.ReservationProperties;
+import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.CheckoutResponse;
 import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.CustomerCartNotFoundException;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.EmptyCartException;
@@ -92,7 +93,7 @@ public class CheckoutService {
     private final ReservationProperties reservationProperties;
 
     // CreatePendingOrder returns the order and the duration of its reservation
-    private record PendingOrder(Orders order, Duration ttl) {}
+    private record PendingOrder(Orders order, Duration ttl, LocalDateTime expiresAt) {}
 
     /** Delay of the SQS message that expires the order (900 in prod, a few seconds in dev). */
     @Value("${app.sqs.expiration-delay-seconds}")
@@ -108,7 +109,7 @@ public class CheckoutService {
      * @throws QuantityExceededException if there are not enough available codes
      * @throws OrderNotPayableException  if a concurrent checkout cancelled this order
      */
-    public String checkout(Customer customer) {
+    public CheckoutResponse checkout(Customer customer) {
 
         log.info("Checkout started for customer {}", customer.getId());
 
@@ -159,7 +160,7 @@ public class CheckoutService {
         }
 
         log.info("Checkout completed for order {} (paypal {})", order.getId(), paypalOrderId);
-        return paypalOrderId;   // Returned to Angular
+        return new CheckoutResponse(paypalOrderId, pending.expiresAt());   // Returned to Angular
     }
 
     /**
@@ -263,7 +264,7 @@ public class CheckoutService {
         log.info("Order {} reserved: {} items, total={} {}, expires at {}",
                 order.getId(), items.size(), total, CURRENCY, expiresAt);
         // The duration is returned too
-        return new PendingOrder(order, ttl);
+        return new PendingOrder(order, ttl, expiresAt);
     }
 
     /**
