@@ -129,9 +129,18 @@ public class AdminSeeder implements CommandLineRunner {
                 ? "DEMO-PRODUCT-CODE-"
                 : sku + "-CODE-";
 
+        // Cantidades fijas para que el seeder sea reproducible (entre 1 y 5)
+        int codeCount = switch (sku) {
+            case "DEMO-PRODUCT-001" -> 1;
+            case "DEMO-PRODUCT-002" -> 4;
+            case "DEMO-PRODUCT-003" -> 2;
+            case "DEMO-PRODUCT-004" -> 5;
+            default -> 1;
+        };
+
         // hash -> code
         Map<String, String> codesByHash = new LinkedHashMap<>();
-        for (int i = 1; i <= 3; i++) {
+        for (int i = 1; i <= codeCount; i++) {
             String code = prefix + String.format("%03d", i);
             codesByHash.putIfAbsent(codeHasher.hash(code), code);
         }
@@ -164,7 +173,18 @@ public class AdminSeeder implements CommandLineRunner {
                     .email(clientEmail)
                     .password(passwordEncoder.encode(QA_CLIENT_PASSWORD))
                     .role(Role.USER)
-                    .name("QA Client " + i)
+                    .name(switch (i) {
+                        case 1 -> "Cliente QA Uno";
+                        case 2 -> "Cliente QA Dos";
+                        case 3 -> "Cliente QA Tres";
+                        default -> "Cliente QA";
+                    })
+                    .phone(switch (i) {
+                        case 1 -> "5512345601";
+                        case 2 -> "5512345602";
+                        case 3 -> "5512345603";
+                        default -> "5512345600";
+                    })
                     .emailVerified(true)
                     .build());
 

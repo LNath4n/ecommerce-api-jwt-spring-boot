@@ -91,11 +91,7 @@ public class OrderQueueService {
         return queueUrl;
     }
 
-    /**
-     * Schedules the reconciliation/expiration of an order.
-     * The delay is capped at 900 s (SQS limit); with {@code orders.expiration.minutes} above 15
-     * the message would arrive before the reservation ends, so keep it at 15 or less.
-     */
+    /** Schedules order reconciliation after the reservation's remaining time. */
     public void enqueueExpiration(Long orderId, int delaySeconds) {
         if (delaySeconds > MAX_DELAY_SECONDS) {
             log.warn("Delay {}s for order {} exceeds the SQS maximum, capping at {}s",
