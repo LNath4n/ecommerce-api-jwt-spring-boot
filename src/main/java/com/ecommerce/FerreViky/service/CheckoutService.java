@@ -43,6 +43,7 @@ import tools.jackson.databind.JsonNode;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
@@ -160,7 +161,8 @@ public class CheckoutService {
         }
 
         log.info("Checkout completed for order {} (paypal {})", order.getId(), paypalOrderId);
-        return new CheckoutResponse(paypalOrderId, pending.expiresAt());   // Returned to Angular
+        return new CheckoutResponse(paypalOrderId, pending.expiresAt()
+                .atZone(ZoneId.systemDefault()).toInstant());   // Returned to Angular
     }
 
     /**
