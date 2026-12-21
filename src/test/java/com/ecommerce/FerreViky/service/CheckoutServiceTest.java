@@ -541,7 +541,7 @@ class CheckoutServiceTest {
         stubPaypalCreate();
 
         // Act
-        String result = checkoutService.checkout(c);
+        String result = checkoutService.checkout(c).orderId();
 
         // Assert
         assertEquals("PAYPAL-1", result);
