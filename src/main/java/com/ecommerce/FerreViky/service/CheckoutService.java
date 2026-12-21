@@ -1,5 +1,6 @@
 package com.ecommerce.FerreViky.service;
 
+import com.ecommerce.FerreViky.configuration.ReservationProperties;
 import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.CustomerCartNotFoundException;
 import com.ecommerce.FerreViky.exceptions.cart.CartExceptions.EmptyCartException;
@@ -39,6 +40,7 @@ import org.springframework.web.client.RestClientException;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
 
@@ -86,8 +88,11 @@ public class CheckoutService {
     @PersistenceContext
     private EntityManager em;
 
-    @Value("${orders.expiration.minutes}")
-    private int reservationMinutes;
+    // Replaces orders.expiration.minutes. Decides how long the reservation lasts based on stock
+    private final ReservationProperties reservationProperties;
+
+    // CreatePendingOrder returns the order and the duration of its reservation
+    private record PendingOrder(Orders order, Duration ttl) {}
 
     /** Delay of the SQS message that expires the order (900 in prod, a few seconds in dev). */
     @Value("${app.sqs.expiration-delay-seconds}")
@@ -108,7 +113,9 @@ public class CheckoutService {
         log.info("Checkout started for customer {}", customer.getId());
 
         // E5: single transaction, if anything fails it is fully rolled back
-        Orders order = tx.execute(s -> createPendingOrder(customer));
+        // Besides the order, the duration is returned so it can be used in SQS
+        PendingOrder pending = tx.execute(s -> createPendingOrder(customer));
+        Orders order = pending.order();
         log.info("Pending order {} created for customer {}, total={} {}",
                 order.getId(), customer.getId(), order.getTotalAmount(), CURRENCY);
 
@@ -141,8 +148,11 @@ public class CheckoutService {
         // E7: schedule the expiration/reconciliation through SQS.
         // If SQS fails the PayPal order is already valid and saved, so the buyer must not get
         // a 500: the backup job releases the order if it is never paid.
+        // The delay is the reservation duration. app.sqs.expiration-delay-seconds
+        // works as a cap (900 in prod, a few seconds in dev)
+        int delaySeconds = (int) Math.min(pending.ttl().toSeconds(), expirationDelaySeconds);
         try {
-            orderQueue.enqueueExpiration(order.getId(), expirationDelaySeconds);
+            orderQueue.enqueueExpiration(order.getId(), delaySeconds);
         } catch (RuntimeException e) {
             log.error("Could not enqueue expiration for order {}, relying on the backup job",
                     order.getId(), e);
@@ -158,7 +168,7 @@ public class CheckoutService {
      *
      * @implNote Must be called inside an active transaction.
      */
-    private Orders createPendingOrder(Customer customer) {
+    private PendingOrder createPendingOrder(Customer customer) {
         // E2: the cart lock queues the second checkout
         log.debug("Locking cart for customer {}", customer.getId());
         Cart cart = cartRepository.findByCustomerForUpdate(customer)
@@ -183,7 +193,10 @@ public class CheckoutService {
         order = ordersRepository.save(order);   // the id is needed to link the codes
         log.debug("Order {} saved, reserving codes for {} cart items", order.getId(), cart.getItems().size());
 
-        LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(reservationMinutes);
+        // The lowest stock among the cart products defines the order's duration
+        long lowestStock = Long.MAX_VALUE;
+        // Reserved codes; their expiration is set after going through the whole cart
+        List<VirtualCode> reserved = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
 
         // E4: fixed order by productId, so simultaneous purchases don't block each other
@@ -212,10 +225,15 @@ public class CheckoutService {
                 throw new QuantityExceededException(p.getName(), codes.size(), qty);
             }
 
+            // Counts the available codes BEFORE reserving the ones for this product.
+            // It does not lock rows: it only affects the duration, FOR UPDATE is what prevents overselling
+            lowestStock = Math.min(lowestStock,
+                    virtualCodeRepository.countByProductIdAndStatus(p.getId(), CodeStatus.AVAILABLE));
+
             for (VirtualCode c : codes) {
                 c.setStatus(CodeStatus.RESERVED);
                 c.setOrders(order);
-                c.setExpiresAt(expiresAt);
+                reserved.add(c);
             }
 
             log.debug("Reserved {} codes of product {} for order {}", codes.size(), p.getId(), order.getId());
@@ -231,6 +249,12 @@ public class CheckoutService {
         }
 
         order.setTotalAmount(total);
+
+        // Calculates the duration and applies the same expiration date to all codes
+        Duration ttl = reservationProperties.durationFor(lowestStock);
+        LocalDateTime expiresAt = LocalDateTime.now().plus(ttl);
+        reserved.forEach(c -> c.setExpiresAt(expiresAt));
+
         // Evicted only after the commit, so nobody re-caches the old data in between
         evictProductsAfterCommit(items.stream()
                 .map(i -> i.getProduct().getId())
@@ -238,7 +262,8 @@ public class CheckoutService {
 
         log.info("Order {} reserved: {} items, total={} {}, expires at {}",
                 order.getId(), items.size(), total, CURRENCY, expiresAt);
-        return order;
+        // The duration is returned too
+        return new PendingOrder(order, ttl);
     }
 
     /**

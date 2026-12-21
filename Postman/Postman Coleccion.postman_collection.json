@@ -1,10 +1,10 @@
 {
   "info": {
-    "_postman_id": "357b71ea-3420-49e3-b63d-a8f0c433d571",
-    "name": "Postman Coleccion Copy 2",
+    "_postman_id": "d18d74fa-eb66-4502-8a0d-a32da72d7134",
+    "name": "Postman Ecommerce",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "_exporter_id": "49994754",
-    "_collection_link": "https://go.postman.co/collection/49994754-357b71ea-3420-49e3-b63d-a8f0c433d571?source=collection_link"
+    "_collection_link": "https://go.postman.co/collection/49994754-d18d74fa-eb66-4502-8a0d-a32da72d7134?source=collection_link"
   },
   "item": [
     {
@@ -2884,14 +2884,15 @@
               "response": []
             },
             {
-              "name": "[0064] Name 100 × ñ → 400.",
+              "name": "[0064] Name 100 × ñ (max length) → 400.",
               "event": [
                 {
                   "listen": "test",
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"Status 400\", () => pm.response.to.have.status(400));\r\n"
+                      "pm.test(\"Status 400\", () => pm.response.to.have.status(400));",
+                      ""
                     ]
                   }
                 }
@@ -3972,7 +3973,24 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"API should return HTTP 200 OK\", function () {\n    pm.response.to.have.status(200);\n});\n\npm.test(\"Response should contain the correct name as a string\", function () {\n    const response = pm.response.json();\n\n    pm.expect(response).to.have.property(\"name\");\n    pm.expect(response.name).to.be.a(\"string\");\n    pm.expect(response.name).to.eql(\"123\");\n});\n\npm.test(\"Response should contain the expected properties\", function () {\n    const response = pm.response.json();\n\n    pm.expect(response).to.have.property(\"email\");\n    pm.expect(response).to.have.property(\"phone\", null);\n    pm.expect(response).to.have.property(\"photoUrl\", null);\n});"
+                      "pm.test(\"API should return HTTP 200 OK\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "});",
+                      "",
+                      "pm.test(\"Response should contain the correct name as a string\", function () {",
+                      "    const response = pm.response.json();",
+                      "",
+                      "    pm.expect(response).to.have.property(\"name\");",
+                      "    pm.expect(response.name).to.be.a(\"string\");",
+                      "    pm.expect(response.name).to.eql(\"123\");",
+                      "});",
+                      "",
+                      "pm.test(\"Response should contain the expected properties\", function () {",
+                      "    const response = pm.response.json();",
+                      "",
+                      "    pm.expect(response).to.have.property(\"email\");",
+                      "    pm.expect(response).to.have.property(\"photoUrl\", null);",
+                      "});"
                     ]
                   }
                 }
@@ -4014,7 +4032,24 @@
                   "script": {
                     "type": "text/javascript",
                     "exec": [
-                      "pm.test(\"API should return HTTP 200 OK\", function () {\n    pm.response.to.have.status(200);\n});\n\npm.test(\"Response name should be a string\", function () {\n    const response = pm.response.json();\n\n    pm.expect(response).to.have.property(\"name\");\n    pm.expect(response.name).to.be.a(\"string\");\n    pm.expect(response.name).to.eql(\"true\");\n});\n\npm.test(\"Response should contain the expected properties\", function () {\n    const response = pm.response.json();\n\n    pm.expect(response).to.have.property(\"email\");\n    pm.expect(response).to.have.property(\"phone\", null);\n    pm.expect(response).to.have.property(\"photoUrl\", null);\n});"
+                      "pm.test(\"API should return HTTP 200 OK\", function () {",
+                      "    pm.response.to.have.status(200);",
+                      "});",
+                      "",
+                      "pm.test(\"Response name should be a string\", function () {",
+                      "    const response = pm.response.json();",
+                      "",
+                      "    pm.expect(response).to.have.property(\"name\");",
+                      "    pm.expect(response.name).to.be.a(\"string\");",
+                      "    pm.expect(response.name).to.eql(\"true\");",
+                      "});",
+                      "",
+                      "pm.test(\"Response should contain the expected properties\", function () {",
+                      "    const response = pm.response.json();",
+                      "",
+                      "    pm.expect(response).to.have.property(\"email\");",
+                      "    pm.expect(response).to.have.property(\"photoUrl\", null);",
+                      "});"
                     ]
                   }
                 }

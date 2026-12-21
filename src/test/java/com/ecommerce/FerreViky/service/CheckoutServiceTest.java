@@ -9,6 +9,7 @@ import static com.ecommerce.FerreViky.utils.VirtualCodeFakes.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.ecommerce.FerreViky.configuration.ReservationProperties;
 import com.ecommerce.FerreViky.dto.dtos.checkout.CheckoutDTO.PayerData;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -48,6 +49,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -89,11 +91,15 @@ class CheckoutServiceTest {
     @BeforeEach
     void setUp() {
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        ReservationProperties reservationProperties = new ReservationProperties(
+                new ReservationProperties.Tier(3, Duration.ofMinutes(5)),
+                new ReservationProperties.Tier(8, Duration.ofMinutes(10)),
+                new ReservationProperties.High(Duration.ofMinutes(15)));
+
         checkoutService = new CheckoutService(
                 cartRepository, ordersRepository, virtualCodeRepository,
-                paypalService, orderQueue, productCache, tx);
+                paypalService, orderQueue, productCache, tx, reservationProperties);
         ReflectionTestUtils.setField(checkoutService, "em", em);
-        ReflectionTestUtils.setField(checkoutService, "reservationMinutes", 15);
         ReflectionTestUtils.setField(checkoutService, "expirationDelaySeconds", 900);
     }
 
@@ -200,6 +206,10 @@ class CheckoutServiceTest {
         Cart cart = fakeCart(car -> car.setCustomer(c));
         addCartItem(cart, p, 2);                                   // pide 2
 
+        // más de 8 disponibles => HIGH => 15 minutos
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, CodeStatus.AVAILABLE))
+                .thenReturn(20L);
+
         VirtualCode code1 = fakeVirtualCode(p, "AAA");             // AVAILABLE por default
         VirtualCode code2 = fakeVirtualCode(p, "BBB");
 
@@ -236,9 +246,135 @@ class CheckoutServiceTest {
             assertEquals(CodeStatus.RESERVED, code.getStatus());
             assertSame(savedOrder.get(), code.getOrders());
             assertNotNull(code.getExpiresAt());
-            assertFalse(code.getExpiresAt().isBefore(antes.plusMinutes(15)));   // reservationMinutes = 15
+            assertFalse(code.getExpiresAt().isBefore(antes.plusMinutes(15)));   // stock 20 => HIGH = 15 min
         }
     }
+
+    @ParameterizedTest(name = "stock {0} => reserva de {1} min")
+    @CsvSource({"2, 5", "3, 5", "4, 10", "8, 10", "9, 15"})
+    @DisplayName("When checking out, the codes are RESERVED and expire according to the stock level")
+    void checkout_reservationDependsOnStock(long stock, int minutes) {
+        // Arrange
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p, 2);                                   // pide 2
+
+        VirtualCode code1 = fakeVirtualCode(p, "AAA");             // AVAILABLE por default
+        VirtualCode code2 = fakeVirtualCode(p, "BBB");
+
+        AtomicReference<Orders> savedOrder = new AtomicReference<>(); // caja que guarda el objeto
+
+        when(ordersRepository.findIdsByBuyerAndStatus(c, OrderStatus.PENDING_PAYMENT))
+                .thenReturn(List.of());
+        when(cartRepository.findByCustomerForUpdate(c))
+                .thenReturn(Optional.of(cart));
+        when(ordersRepository.save(any(Orders.class))).thenAnswer(inv -> {
+            Orders o = inv.getArgument(0);
+            o.setId(10L);
+            o.setStatus(OrderStatus.PENDING_PAYMENT);
+            savedOrder.set(o);
+            return o;
+        });
+        when(virtualCodeRepository.findByProductIdAndStatusForUpdate(
+                1L, CodeStatus.AVAILABLE, PageRequest.of(0, 2)))
+                .thenReturn(List.of(code1, code2));
+        // stock disponible antes de reservar: define la duración
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, CodeStatus.AVAILABLE))
+                .thenReturn(stock);
+        when(paypalService.createOrder(any(BigDecimal.class), eq("MXN"), anyString(), any()))
+                .thenReturn("PAYPAL-1");
+        when(ordersRepository.findByIdForUpdate(10L))
+                .thenAnswer(inv -> Optional.of(savedOrder.get()));
+
+        LocalDateTime antes = LocalDateTime.now();
+
+        // Act
+        checkoutService.checkout(c);
+
+        LocalDateTime despues = LocalDateTime.now();
+
+        // Assert
+        for (VirtualCode code : List.of(code1, code2)) {
+            assertEquals(CodeStatus.RESERVED, code.getStatus());
+            assertSame(savedOrder.get(), code.getOrders());
+            assertNotNull(code.getExpiresAt());
+            assertFalse(code.getExpiresAt().isBefore(antes.plusMinutes(minutes)));
+            assertFalse(code.getExpiresAt().isAfter(despues.plusMinutes(minutes)));
+        }
+        verify(orderQueue).enqueueExpiration(10L, minutes * 60);
+    }
+
+    @Test
+    @DisplayName("When the cart has multiple products, every reservation uses the lowest stock tier")
+    void checkout_multipleProductsUsesLowestStockForAllReservations() {
+        Customer c = fakeCustomer();
+        Product p1 = fakeProduct(p -> p.setId(1L));
+        Product p2 = fakeProduct(p -> p.setId(2L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p1, 1);
+        addCartItem(cart, p2, 1);
+
+        AtomicReference<Orders> saved = stubCheckout(c, cart);
+        List<VirtualCode> codes1 = stubAvailableCodes(p1, 1);
+        List<VirtualCode> codes2 = stubAvailableCodes(p2, 1);
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, CodeStatus.AVAILABLE)).thenReturn(9L);
+        when(virtualCodeRepository.countByProductIdAndStatus(2L, CodeStatus.AVAILABLE)).thenReturn(2L);
+        stubPaypalCreate();
+
+        LocalDateTime before = LocalDateTime.now();
+        checkoutService.checkout(c);
+        LocalDateTime after = LocalDateTime.now();
+
+        for (VirtualCode code : List.of(codes1.get(0), codes2.get(0))) {
+            assertSame(saved.get(), code.getOrders());
+            assertFalse(code.getExpiresAt().isBefore(before.plusMinutes(5)));
+            assertFalse(code.getExpiresAt().isAfter(after.plusMinutes(5)));
+        }
+        assertEquals(codes1.get(0).getExpiresAt(), codes2.get(0).getExpiresAt());
+        verify(orderQueue).enqueueExpiration(10L, 5 * 60);
+    }
+
+    @Test
+    @DisplayName("When the reservation TTL exceeds the SQS delay cap, the queue receives the cap")
+    void checkout_reservationDelayIsCappedBySqsLimit() {
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p, 1);
+        stubCheckout(c, cart);
+        stubAvailableCodes(p, 1);
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, CodeStatus.AVAILABLE)).thenReturn(9L);
+        stubPaypalCreate();
+        ReflectionTestUtils.setField(checkoutService, "expirationDelaySeconds", 120);
+
+        checkoutService.checkout(c);
+
+        verify(orderQueue).enqueueExpiration(10L, 120);
+    }
+
+    @Test
+    @DisplayName("When the available stock count is zero, checkout uses the low stock reservation tier")
+    void checkout_zeroStockCountUsesLowTierWhenLockedCodesAreReturned() {
+        Customer c = fakeCustomer();
+        Product p = fakeProduct(pr -> pr.setId(1L));
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, p, 1);
+        AtomicReference<Orders> saved = stubCheckout(c, cart);
+        List<VirtualCode> codes = stubAvailableCodes(p, 1);
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, CodeStatus.AVAILABLE)).thenReturn(0L);
+        stubPaypalCreate();
+
+        LocalDateTime before = LocalDateTime.now();
+        checkoutService.checkout(c);
+        LocalDateTime after = LocalDateTime.now();
+
+        assertSame(saved.get(), codes.get(0).getOrders());
+        assertFalse(codes.get(0).getExpiresAt().isBefore(before.plusMinutes(5)));
+        assertFalse(codes.get(0).getExpiresAt().isAfter(after.plusMinutes(5)));
+        verify(orderQueue).enqueueExpiration(10L, 5 * 60);
+    }
+
     //Dia 2
     @Test
     @DisplayName("When checking out, the total and unit prices come from the product sale price, not the cart")
