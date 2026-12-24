@@ -394,7 +394,6 @@ public class CartService {
      *         products whose quantity exceeds the available stock
      */
     private CartResponse toResponse(Cart cart) {
-        System.out.println(cart);
         List<Long> ids = cart.getItems().stream()
                 .map(item -> item.getProduct().getId())
                 .toList();
