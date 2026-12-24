@@ -1,8 +1,11 @@
 package com.ecommerce.FerreViky.service;
 
+import static com.ecommerce.FerreViky.models.VirtualCode.CodeStatus.AVAILABLE;
 import static com.ecommerce.FerreViky.utils.CartFakes.*;
 import static com.ecommerce.FerreViky.utils.CustomerFakes.*;
 import static com.ecommerce.FerreViky.utils.ProductFakes.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 import com.ecommerce.FerreViky.dto.dtos.cart.CartDTO.UpdateCartItemQuantityRequest;
 import com.ecommerce.FerreViky.dto.dtos.cart.CartDTO.AddCartItemRequest;
@@ -12,6 +15,7 @@ import com.ecommerce.FerreViky.exceptions.product.ProductExceptions.*;
 import com.ecommerce.FerreViky.models.*;
 import com.ecommerce.FerreViky.repository.CartRepository;
 import com.ecommerce.FerreViky.repository.VirtualCodeRepository;
+import com.ecommerce.FerreViky.repository.VirtualCodeRepository.ProductStock;
 import com.ecommerce.FerreViky.repository.ProductRepository;
 import com.ecommerce.FerreViky.service.storageService.contract.StorageService;
 import org.junit.jupiter.api.DisplayName;
@@ -23,10 +27,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
+import java.util.List;
 import java.util.Optional;
-
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("CartService - Unit tests")
@@ -95,7 +97,7 @@ class CartServiceTest {
         when(productRepository.findById(p.getId())).thenReturn(Optional.of(p));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.empty());
         when(cartRepository.saveAndFlush(any(Cart.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), AVAILABLE))
                 .thenReturn(5L);
 
         // Act
@@ -125,7 +127,7 @@ class CartServiceTest {
 
         when(productRepository.findById(2L)).thenReturn(Optional.of(nuevo));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(2L, VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(2L, AVAILABLE))
                 .thenReturn(10L);
 
         // Act
@@ -155,7 +157,7 @@ class CartServiceTest {
 
         when(productRepository.findById(existente.getId())).thenReturn(Optional.of(existente));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(existente.getId(), VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(existente.getId(), AVAILABLE))
                 .thenReturn(10L);
 
         // Act
@@ -182,7 +184,7 @@ class CartServiceTest {
 
         when(productRepository.findById(existente.getId())).thenReturn(Optional.of(existente));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(existente.getId(), VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(existente.getId(), AVAILABLE))
                 .thenReturn((long) cantidadDeseadaFinal);
 
         // Act
@@ -206,7 +208,7 @@ class CartServiceTest {
 
         when(productRepository.findById(existente.getId())).thenReturn(Optional.of(existente));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(existente.getId(), VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(existente.getId(), AVAILABLE))
                 .thenReturn(2L);
 
         // Act + Assert
@@ -226,7 +228,7 @@ class CartServiceTest {
 
         when(productRepository.findById(p.getId())).thenReturn(Optional.of(p));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), AVAILABLE))
                 .thenReturn(5L);                          // stock is 5
 
         // Act + Assert
@@ -279,7 +281,7 @@ class CartServiceTest {
         UpdateCartItemQuantityRequest dto = newUpdateCartItemQuantityRequest(1L, 5);          // now wants 5 (adding would give 7)
 
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(1L, VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, AVAILABLE))
                 .thenReturn(10L);
 
         // Act
@@ -327,7 +329,7 @@ class CartServiceTest {
         UpdateCartItemQuantityRequest dto = newUpdateCartItemQuantityRequest(1L, 8);
 
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(1L, VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, AVAILABLE))
                 .thenReturn(5L);
 
         // Act + Assert
@@ -348,7 +350,7 @@ class CartServiceTest {
         UpdateCartItemQuantityRequest dto = newUpdateCartItemQuantityRequest(1L, 10);
 
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(1L, VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(1L, AVAILABLE))
                 .thenReturn(10L);
 
         // Act
@@ -439,7 +441,7 @@ class CartServiceTest {
     }
 
 
-    //  NEW TESTS 
+    //  NEW TESTS
 
     //  addOrUpdateCartItem (new)
     @Test
@@ -471,7 +473,7 @@ class CartServiceTest {
 
         when(productRepository.findById(p.getId())).thenReturn(Optional.of(p));
         when(cartRepository.findByCustomerForUpdate(c)).thenReturn(Optional.of(cart));
-        when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), VirtualCode.CodeStatus.AVAILABLE))
+        when(virtualCodeRepository.countByProductIdAndStatus(p.getId(), AVAILABLE))
                 .thenReturn(10L);
         when(cartRepository.saveAndFlush(cart))
                 .thenThrow(new DataIntegrityViolationException("conflict"));
@@ -569,5 +571,83 @@ class CartServiceTest {
         // Assert
         assertNotNull(resultado);
         verify(storageService).getPublicUrl(p.getImageKey());
+    }
+
+    // invalidProductIds
+    @Test
+    @DisplayName("Only the products whose quantity exceeds the stock are reported")
+    void getCartByCustomer_exceedsStock_returnsOnlyThoseIds() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, fakeProduct(p -> p.setId(1L)), 3);   // 10 in stock: valid
+        addCartItem(cart, fakeProduct(p -> p.setId(2L)), 3);   // 1 in stock: invalid
+        addCartItem(cart, fakeProduct(p -> p.setId(3L)), 1);   // no row: stock 0
+        ProductStock first = stockRow(1L, 10L);
+        ProductStock second = stockRow(2L, 1L);
+
+        when(cartRepository.findByCustomerWithItems(c)).thenReturn(Optional.of(cart));
+        when(virtualCodeRepository.findStockByProductIdsAndStatus(List.of(1L, 2L, 3L), AVAILABLE))
+                .thenReturn(List.of(first, second));
+
+        // Act
+        CartResponse result = cartService.getCartByCustomer(c);
+
+        // Assert
+        assertEquals(List.of(2L, 3L), result.invalidProductIds());
+    }
+
+    @Test
+    @DisplayName("A quantity equal to the stock is valid")
+    void getCartByCustomer_quantityEqualToStock_noInvalidIds() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, fakeProduct(p -> p.setId(1L)), 5);
+        ProductStock row = stockRow(1L, 5L);
+
+        when(cartRepository.findByCustomerWithItems(c)).thenReturn(Optional.of(cart));
+        when(virtualCodeRepository.findStockByProductIdsAndStatus(List.of(1L), AVAILABLE))
+                .thenReturn(List.of(row));
+
+        // Act + Assert
+        assertTrue(cartService.getCartByCustomer(c).invalidProductIds().isEmpty());
+    }
+
+    @Test
+    @DisplayName("An inactive product is invalid even if it has stock")
+    void getCartByCustomer_inactiveProduct_isInvalid() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        addCartItem(cart, fakeProduct(p -> {p.setId(1L); p.setActive(false);}), 1);
+        ProductStock row = stockRow(1L, 10L);
+
+        when(cartRepository.findByCustomerWithItems(c)).thenReturn(Optional.of(cart));
+        when(virtualCodeRepository.findStockByProductIdsAndStatus(List.of(1L), AVAILABLE))
+                .thenReturn(List.of(row));
+
+        // Act + Assert
+        assertEquals(List.of(1L), cartService.getCartByCustomer(c).invalidProductIds());
+    }
+
+    @Test
+    @DisplayName("An empty cart does not query the stock")
+    void getCartByCustomer_emptyCart_doesNotQueryStock() {
+        // Arrange
+        Customer c = fakeCustomer();
+        Cart cart = fakeCart(car -> car.setCustomer(c));
+        when(cartRepository.findByCustomerWithItems(c)).thenReturn(Optional.of(cart));
+
+        // Act + Assert
+        assertTrue(cartService.getCartByCustomer(c).invalidProductIds().isEmpty());
+        verifyNoInteractions(virtualCodeRepository);
+    }
+
+    private ProductStock stockRow(Long productId, Long total) {
+        ProductStock row = mock(ProductStock.class);
+        when(row.getProductId()).thenReturn(productId);
+        when(row.getTotal()).thenReturn(total);
+        return row;
     }
 }

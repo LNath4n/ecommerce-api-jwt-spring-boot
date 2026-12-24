@@ -19,6 +19,7 @@ public class FavoriteMapper {
                 product.getPlatform(),
                 product.getSalePrice(),
                 imageUrlResolver.apply(product),
+                product.getDescription(),
                 favorite.getCreatedAt()
         );
     }

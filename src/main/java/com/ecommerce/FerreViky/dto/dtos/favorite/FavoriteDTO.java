@@ -42,6 +42,9 @@ public class FavoriteDTO {
             @Schema(description = "Product image URL", example = "https://cdn.example.com/products/steam-200.png")
             String imageUrl,
 
+            @Schema(description = "Product description", example = "Digital gift card for the Steam store")
+            String description,
+
             @Schema(description = "Date the product was added to favorites", example = "2026-12-23T22:15:00")
             LocalDateTime addedAt
     ) {}
