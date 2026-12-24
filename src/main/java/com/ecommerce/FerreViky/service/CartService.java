@@ -29,7 +29,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Shopping cart service for adding, updating, and removing products, and
@@ -379,14 +382,28 @@ public class CartService {
     }
 
     /**
-     * Converts a cart to a DTO and resolves the public image URL for each
-     * product.
+     * Converts a cart to a DTO, resolving each product's public image URL and
+     * marking the lines that can no longer be fulfilled.
+     *
+     * <p>Stock for all the products is retrieved in a single query (none if the
+     * cart is empty). A product with no available codes counts as stock
+     * {@code 0}, and an inactive product is always reported as invalid.</p>
      *
      * @param cart cart to convert
-     * @return cart DTO with {@code imageUrl} for each item
+     * @return cart DTO with {@code imageUrl} for each item and the IDs of the
+     *         products whose quantity exceeds the available stock
      */
     private CartResponse toResponse(Cart cart) {
+        System.out.println(cart);
+        List<Long> ids = cart.getItems().stream()
+                .map(item -> item.getProduct().getId())
+                .toList();
+
+        Map<Long, Integer> stock = ids.isEmpty() ? Map.of() : virtualCodeRepository
+                .findStockByProductIdsAndStatus(ids, CodeStatus.AVAILABLE).stream()
+                .collect(Collectors.toMap(s -> s.getProductId(), s -> s.getTotal().intValue()));
+
         return CartMapper.toCartResponse(
-                cart, product -> storageService.getPublicUrl(product.getImageKey()));
+                cart, product -> storageService.getPublicUrl(product.getImageKey()), stock);
     }
 }

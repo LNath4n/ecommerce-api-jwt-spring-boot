@@ -21,6 +21,7 @@ import com.ecommerce.FerreViky.repository.ProductRepository;
 import com.ecommerce.FerreViky.service.storageService.contract.StorageService;
 import com.ecommerce.FerreViky.specification.ProductSpecification;
 import com.ecommerce.FerreViky.utils.SlugUtil;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.AllArgsConstructor;
 import org.slf4j.Logger;
@@ -493,6 +494,28 @@ public class ProductService {
         virtualCodeRepository.findStockByProductIdsAndStatus(ids, CodeStatus.AVAILABLE)
                 .forEach(s -> stock.put(s.getProductId(), s.getTotal().intValue()));
         return stock;
+    }
+
+    /**
+     * Returns up to four active products similar to the given one.
+     *
+     * <p>Similarity is scored by platform (3), category (2) and type (1);
+     * ties are ordered by view count. Does not record a view.</p>
+     *
+     * @param slug slug of the reference product
+     * @return up to four related products, or an empty list if none match
+     * @throws ProductNotFoundException if the product does not exist or is inactive
+     */
+    public List<PublicProductResponse> getRelatedProducts(String slug) {
+        Product product = productRepository.findBySlug(slug)
+                .filter(Product::getActive)
+                .orElseThrow(() -> new ProductNotFoundException(slug));
+
+        Long categoryId = product.getCategory() == null ? null : product.getCategory().getId();
+
+        return toPublicResponses(productRepository.findRelated(
+                product.getId(), product.getPlatform(), categoryId, product.getType(),
+                PageRequest.of(0, 4)));
     }
 
     /**

@@ -8,6 +8,7 @@ import com.ecommerce.FerreViky.models.Product;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
 public class CartMapper {
@@ -28,7 +29,7 @@ public class CartMapper {
     }
 
     public static CartResponse toCartResponse(
-            Cart cart, Function<Product, String> imageUrlResolver) {
+            Cart cart, Function<Product, String> imageUrlResolver, Map<Long, Integer> stock) {
         List<CartItemResponse> items = cart.getItems().stream()
                 .map(cartItem -> toCartItemResponse(cartItem, imageUrlResolver))
                 .toList();
@@ -37,10 +38,15 @@ public class CartMapper {
                 .map(item -> item.salePrice().multiply(BigDecimal.valueOf(item.quantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        return new CartResponse(
-                items,
-                cart.getCreatedAt(),
-                subtotal
-        );
+        List<Long> invalidProductIds = cart.getItems().stream()
+                .filter(item -> {
+                    Product p = item.getProduct();
+                    int available = p.getActive() ? stock.getOrDefault(p.getId(), 0) : 0;
+                    return item.getQuantity() > available;
+                })
+                .map(item -> item.getProduct().getId())
+                .toList();
+
+        return new CartResponse(items, cart.getCreatedAt(), subtotal, invalidProductIds);
     }
 }

@@ -75,4 +75,19 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
     @Transactional
     @Query("UPDATE Product p SET p.views = p.views + :delta WHERE p.id = :id")
     void addViews(@Param("id") Long id, @Param("delta") long delta);
+    @Query("""
+        SELECT p FROM Product p
+        WHERE p.active = true AND p.id <> :id
+          AND (p.platform = :platform OR p.category.id = :categoryId OR p.type = :type)
+        ORDER BY
+            (CASE WHEN p.platform = :platform THEN 3 ELSE 0 END
+           + CASE WHEN p.category.id = :categoryId THEN 2 ELSE 0 END
+           + CASE WHEN p.type = :type THEN 1 ELSE 0 END) DESC,
+            p.views DESC, p.id
+        """)
+    List<Product> findRelated(@Param("id") Long id,
+                              @Param("platform") String platform,
+                              @Param("categoryId") Long categoryId,
+                              @Param("type") Product.ProductType type,
+                              Pageable pageable);
 }

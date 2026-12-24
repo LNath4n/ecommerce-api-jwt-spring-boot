@@ -61,8 +61,10 @@ public final class CartFakes {
         public LocalDateTime createdAt;
         public BigDecimal subtotal;
 
+        public List<Long> lista;
+
         public CartResponse build() {
-            return new CartResponse(items, createdAt, subtotal);
+            return new CartResponse(items, createdAt, subtotal,lista);
         }
     }
 

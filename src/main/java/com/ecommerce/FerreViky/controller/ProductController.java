@@ -248,6 +248,20 @@ public class ProductController {
         return productService.searchProducts(q, plataforma, categoriaId, buildSafePageRequest(page, size, orden));
     }
 
+    @Operation(
+            summary = "Get related products",
+            description = "Returns up to 4 active products similar by platform, category or type."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Related products retrieved successfully"),
+            @ApiResponse(responseCode = "404", description = "Product does not exist or is inactive",
+                    content = @Content)
+    })
+    @GetMapping("/slug/{slug}/related")
+    public ResponseEntity<List<PublicProductResponse>> getRelatedProducts(@PathVariable String slug) {
+        return ResponseEntity.ok(productService.getRelatedProducts(slug));
+    }
+
     @GetMapping("/top/views")
     @Operation(summary = "List most viewed products", description = "Returns the products with the highest number of views")
     @ApiResponses({@ApiResponse(responseCode = "200", description = "Product list retrieved successfully")})

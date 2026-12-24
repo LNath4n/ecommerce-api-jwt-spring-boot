@@ -165,7 +165,7 @@ public class AdminSeeder implements CommandLineRunner {
     }
 
     private void seedQaClients() {
-        for (int i = 1; i <= 3; i++) {
+        for (int i = 1; i <= 50; i++) {
             String clientEmail = "qa.client" + i + "@example.com";
             if (customerRepository.existsByEmail(clientEmail)) continue;
 
@@ -173,18 +173,8 @@ public class AdminSeeder implements CommandLineRunner {
                     .email(clientEmail)
                     .password(passwordEncoder.encode(QA_CLIENT_PASSWORD))
                     .role(Role.USER)
-                    .name(switch (i) {
-                        case 1 -> "Cliente QA Uno";
-                        case 2 -> "Cliente QA Dos";
-                        case 3 -> "Cliente QA Tres";
-                        default -> "Cliente QA";
-                    })
-                    .phone(switch (i) {
-                        case 1 -> "5512345601";
-                        case 2 -> "5512345602";
-                        case 3 -> "5512345603";
-                        default -> "5512345600";
-                    })
+                    .name("Cliente QA")
+                    .phone("55123456" + String.format("%02d", i))
                     .emailVerified(true)
                     .build());
 
