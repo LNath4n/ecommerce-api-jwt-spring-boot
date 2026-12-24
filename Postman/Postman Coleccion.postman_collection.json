@@ -20057,6 +20057,482 @@
           }
         ]
       }
+    },
+    {
+      "name": "favorite",
+      "item": [
+        {
+          "name": "[0452] GET /favorites/ids without token → 401 or 403.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [401, 403];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/ids",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "ids"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0453] Add product 1 to favorites → 204 No Content.",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Leaves client 1 without favorites, so the folder can be run many times",
+                  "const base = pm.variables.replaceIn('{{baseUrl}}');",
+                  "const header = { 'Authorization': 'Bearer ' + pm.collectionVariables.get('token1') };",
+                  "",
+                  "pm.sendRequest({ url: base + '/favorites/ids', method: 'GET', header }, (err, res) => {",
+                  "  if (err || res.code !== 200) return console.error('Favorites cleanup failed', err || res.code);",
+                  "  res.json().forEach(id =>",
+                  "    pm.sendRequest({ url: base + '/favorites/' + id, method: 'DELETE', header }, () => {}));",
+                  "});"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [204];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/{{productId1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "{{productId1}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0454] Add product 1 again (no duplicate) → 204 No Content.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [204];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/{{productId1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "{{productId1}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0455] Add a product that does not exist → 404 Not Found.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [404];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/999999999",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "999999999"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0456] Add with a non-numeric id → 400 Bad Request.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [400];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/abc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "abc"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0457] Batch with repeated and unknown ids → 204 No Content.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [204];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"productIds\":[{{productId1}},{{productId2}},{{productId2}},999999999]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/favorites/batch",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "batch"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0458] GET ids: only products 1 and 2 → 200 OK.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [200];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));",
+                  "",
+                  "const cv = pm.collectionVariables;",
+                  "const expected = [Number(cv.get('productId1')), Number(cv.get('productId2'))];",
+                  "pm.test('only products 1 and 2, no duplicates', () => {",
+                  "  const ids = pm.response.json();",
+                  "  pm.expect(ids).to.have.lengthOf(2);",
+                  "  pm.expect(ids).to.have.members(expected);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/ids",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "ids"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0459] Batch with an empty list → 400 Bad Request.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [400];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"productIds\":[]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/favorites/batch",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "batch"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0460] Remove product 1 → 204 No Content.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [204];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites/{{productId1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites",
+                "{{productId1}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "[0461] GET page with size=500 (capped at 50) → 200 OK.",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const code = pm.response.code;",
+                  "const EXP = [200];",
+                  "pm.test('HTTP ' + code + ' ∈ [' + EXP.join(', ') + ']', () => pm.expect(EXP).to.include(code));",
+                  "",
+                  "pm.test('size is capped at 50 and only product 2 remains', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.page ? body.page.size : body.size).to.eql(50);",
+                  "  pm.expect(body.content.map(f => f.productId)).to.eql([Number(pm.collectionVariables.get('productId2'))]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token1}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/favorites?page=0&size=500",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "favorites"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "500"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
     }
   ],
   "event": [

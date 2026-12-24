@@ -1,5 +1,6 @@
 package com.ecommerce.FerreViky.dto.dtos.cart;
 
+import com.ecommerce.FerreViky.models.Product;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -71,6 +72,9 @@ public class CartDTO {
             LocalDateTime createdAt,
 
             @Schema(description = "Cart subtotal", example = "189.00")
-            BigDecimal subtotal
+            BigDecimal subtotal,
+
+            @Schema(description = "Product IDs that exceed the available stock", example = "[2, 5]")
+            List<Long> invalidProductIds
     ) {}
 }
