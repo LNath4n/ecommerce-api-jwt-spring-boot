@@ -754,4 +754,51 @@ class ProductServiceTest {
         assertDoesNotThrow(() -> resultado.add(resultado.get(0)));
     }
 
+    //  getRelatedProducts
+    @Test
+    @DisplayName("When the slug does not exist, it throws ProductNotFoundException")
+    void getRelatedProducts_notFound_throwsProductNotFound() {
+        when(productRepository.findBySlug("nope")).thenReturn(Optional.empty());
+
+        assertThrows(ProductNotFoundException.class, () -> productService.getRelatedProducts("nope"));
+    }
+
+    @Test
+    @DisplayName("When the product is inactive, it throws ProductNotFoundException")
+    void getRelatedProducts_inactive_throwsProductNotFound() {
+        Product p = fakeProduct(prod -> prod.setActive(false));
+        when(productRepository.findBySlug(p.getSlug())).thenReturn(Optional.of(p));
+
+        assertThrows(ProductNotFoundException.class, () -> productService.getRelatedProducts(p.getSlug()));
+    }
+
+    @Test
+    @DisplayName("When there are similar products, it asks for at most 4 and returns them")
+    void getRelatedProducts_exists_returnsRelated() {
+        Category category = new Category();
+        category.setId(7L);
+        Product p = fakeProduct(prod -> {prod.setId(1L); prod.setCategory(category);});
+        Product related = fakeProduct(prod -> prod.setId(2L));
+
+        when(productRepository.findBySlug(p.getSlug())).thenReturn(Optional.of(p));
+        when(productRepository.findRelated(1L, p.getPlatform(), 7L, p.getType(), PageRequest.of(0, 4)))
+                .thenReturn(List.of(related));
+
+        List<PublicProductResponse> result = productService.getRelatedProducts(p.getSlug());
+
+        assertEquals(1, result.size());
+    }
+
+    @Test
+    @DisplayName("When the product has no category and nothing matches, it returns an empty list")
+    void getRelatedProducts_noCategoryNoMatches_returnsEmptyList() {
+        Product p = fakeProduct(prod -> {prod.setId(1L); prod.setCategory(null);});
+
+        when(productRepository.findBySlug(p.getSlug())).thenReturn(Optional.of(p));
+        when(productRepository.findRelated(1L, p.getPlatform(), null, p.getType(), PageRequest.of(0, 4)))
+                .thenReturn(List.of());
+
+        assertTrue(productService.getRelatedProducts(p.getSlug()).isEmpty());
+    }
+
 }
